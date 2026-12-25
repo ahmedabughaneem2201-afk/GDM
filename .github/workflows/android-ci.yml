@@ -34,8 +34,13 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+
       - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+        run: cargo binstall -y cargo-ndk
 
       - name: Cache Cargo and Zajil upstream checkout
         uses: actions/cache@v4
