@@ -34,6 +34,9 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      - name: Install Zajil pinned Rust target (1.99.1)
+        run: rustup toolchain install 1.99.1 --profile minimal --target aarch64-linux-android
+
       - name: Install cargo-binstall
         uses: taiki-e/install-action@v2
         with:
