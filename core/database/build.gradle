@@ -1,0 +1,16 @@
+plugins {
+    alias(libs.plugins.library)
+    alias(libs.plugins.ksp)
+}
+android {
+    namespace = 'com.abdallahaler.admglass.db'
+    compileSdk = 37
+    defaultConfig { minSdk = 26 }
+    
+}
+dependencies {
+    api libs.room
+    ksp libs.compiler
+    testImplementation libs.junit
+}
+ksp { arg("room.schemaLocation", "$projectDir/schemas") }

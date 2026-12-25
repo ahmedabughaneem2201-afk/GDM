@@ -1,0 +1,53 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Electric midnight-cobalt to indigo base gradient -->
+    <path android:pathData="M0,0 H108 V108 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="0"
+                android:startY="0"
+                android:endX="108"
+                android:endY="108">
+                <item android:offset="0" android:color="#0A1538"/>
+                <item android:offset="0.52" android:color="#132B6B"/>
+                <item android:offset="1" android:color="#241459"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft top-left cyan-sapphire ambient glow -->
+    <path android:pathData="M0,0 H108 V108 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="28"
+                android:centerY="24"
+                android:gradientRadius="68">
+                <item android:offset="0" android:color="#6638BDF8"/>
+                <item android:offset="0.55" android:color="#262563EB"/>
+                <item android:offset="1" android:color="#000A1538"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle bottom-right violet glass bloom -->
+    <path android:pathData="M0,0 H108 V108 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="84"
+                android:centerY="86"
+                android:gradientRadius="62">
+                <item android:offset="0" android:color="#557C3AED"/>
+                <item android:offset="0.6" android:color="#1C4F46E5"/>
+                <item android:offset="1" android:color="#00241459"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

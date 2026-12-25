@@ -1,0 +1,34 @@
+[versions]
+jna = "5.19.1"
+youtubedl = "0.18.1"
+coil = "2.7.0"
+
+[plugins]
+app = { id="com.android.application", version="9.4.1" }
+library = { id="com.android.library", version="9.4.1" }
+compose = { id="org.jetbrains.kotlin.plugin.compose", version="2.4.21" }
+ksp = { id="com.google.devtools.ksp", version="2.3.9" }
+[libraries]
+jsoup = "org.jsoup:jsoup:1.24.1"
+activity = "androidx.activity:activity-compose:1.13.0"
+material = "androidx.compose.material3:material3:1.4.0"
+backdrop = "io.github.kyant0:backdrop-android:2.0.1"
+foundation = "androidx.compose.foundation:foundation:1.12.0"
+shapes = "io.github.kyant0:shapes-android:1.2.1"
+core = "androidx.core:core-ktx:1.17.0"
+room = "androidx.room:room-runtime:2.8.4"
+compiler = "androidx.room:room-compiler:2.8.4"
+okhttp = "com.squareup.okhttp3:okhttp:4.12.0"
+datastore = "androidx.datastore:datastore-preferences:1.2.1"
+youtubedlLibrary = { module = "io.github.junkfood02.youtubedl-android:library", version.ref = "youtubedl" }
+youtubedlFfmpeg = { module = "io.github.junkfood02.youtubedl-android:ffmpeg", version.ref = "youtubedl" }
+newpipe = "com.github.TeamNewPipe:NewPipeExtractor:v0.27.1"
+browser = "androidx.browser:browser:1.8.0"
+webkit = "androidx.webkit:webkit:1.14.0"
+media3Exoplayer = "androidx.media3:media3-exoplayer:1.5.1"
+media3ExoplayerHls = "androidx.media3:media3-exoplayer-hls:1.5.1"
+media3ExoplayerDash = "androidx.media3:media3-exoplayer-dash:1.5.1"
+media3Ui = "androidx.media3:media3-ui:1.5.1"
+coil = { module = "io.coil-kt:coil-compose", version.ref = "coil" }
+coilGif = { module = "io.coil-kt:coil-gif", version.ref = "coil" }
+junit = "junit:junit:4.13.2"

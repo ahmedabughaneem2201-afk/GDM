@@ -1,0 +1,4 @@
+# C18 original certificate recovery
+Baseline is Drive C17 2b2637913e303dcba30d3f9dc9246565819f3758. Its Git parents contain C16 1d13441 and C15 1366a2e. The older originating VM handoff documents the later recovery. Root Drive LATEST supersedes the stale manifest embedded in the archive.
+The certificate exported from the owner-only original backup and the C15 APK both have SHA-256 195f453e465d87aebfd2978f622a88638041c4bcd1d0d0cd44758c30a2679ff0. Keep private credentials outside source and outputs. Use ADM_GLASS_SIGNING_PROPS with a private external properties file (storeFile, storePassword, keyAlias, keyPassword). A different signing identity is refused. No key rotation. Never substitute the C16/C17 candidate key.
+Negative test passed with missing properties and -PadmDistribution=true. Final APK and upgrade checks are recorded separately. Device testing is pending. Avoid uninstall and data reset.

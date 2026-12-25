@@ -1,0 +1,117 @@
+<resources>
+    <string name="tab_downloads">Downloads</string>
+    <string name="tab_browser">Browser</string>
+    <string name="tab_files">Files</string>
+    <string name="tab_settings">Settings</string>
+
+    <string name="app_subtitle">Aboud Download Manager</string>
+    <string name="paste_bar_hint">Paste download or video link…</string>
+    <string name="stat_speed">Download speed</string>
+    <string name="stat_active">Active</string>
+    <string name="stat_completed">%1$d completed</string>
+
+    <string name="add_download">Analyze &amp; Download</string>
+    <string name="analyzing">Analyzing link &amp; extracting formats…</string>
+    <string name="url">HTTP/HTTPS or video URL</string>
+    <string name="file_name">File name</string>
+    <string name="paste">Paste</string>
+    <string name="mode_video_audio">Video + Audio</string>
+    <string name="mode_audio">Audio only</string>
+    <string name="mode_video">Video only</string>
+    <string name="download_subtitles">Download subtitles if available</string>
+    <string name="save">Download</string>
+    <string name="save_paused">Add paused</string>
+    <string name="invalid">Enter a valid HTTP or HTTPS link</string>
+    <string name="duplicate">Already in the queue</string>
+    <string name="failed">Could not save changes</string>
+
+    <string name="filter_all">All</string>
+    <string name="filter_active">Active</string>
+    <string name="filter_paused">Paused</string>
+    <string name="filter_done">Done</string>
+
+    <string name="empty">No downloads yet</string>
+    <string name="empty_sub">Paste any direct file or video link above, or browse in the Browser tab</string>
+    <string name="empty_files">No completed files yet</string>
+
+    <string name="browser_address_hint">Search or enter URL…</string>
+    <string name="browser_tabs">Tabs</string>
+    <string name="browser_new_tab">New tab</string>
+    <string name="browser_private">Private</string>
+    <string name="browser_desktop">Desktop</string>
+    <string name="browser_bookmark">Bookmark</string>
+    <string name="browser_bookmarks">Bookmarks</string>
+    <string name="browser_share">Share</string>
+    <string name="browser_media_found">%1$d media</string>
+    <string name="browser_detected_title">Detected media &amp; streams</string>
+    <string name="browser_blocked_title">Embedded browser blocked (403)</string>
+    <string name="browser_blocked_desc">This site blocks in-app browsers to protect your account. Open it in Chrome instead.</string>
+    <string name="browser_open_chrome">Open in Chrome</string>
+    <string name="copy_diagnostics">Copy error report</string>
+    <string name="diagnostics_title">Technical diagnostics</string>
+
+    <string name="state_queued">Queued</string>
+    <string name="state_downloading">Downloading</string>
+    <string name="state_paused">Paused</string>
+    <string name="state_waiting_net">Waiting for network</string>
+    <string name="state_verifying">Verifying</string>
+    <string name="state_completed">Completed</string>
+    <string name="state_failed">Failed</string>
+    <string name="state_cancelled">Cancelled</string>
+
+    <string name="resume">Resume</string>
+    <string name="pause">Pause</string>
+    <string name="pause_all">Pause all</string>
+    <string name="resume_all">Resume all</string>
+    <string name="cancel">Cancel</string>
+    <string name="delete">Delete</string>
+    <string name="retry">Retry</string>
+    <string name="details">Details</string>
+    <string name="close">Close</string>
+    <string name="replace_link">Replace link</string>
+    <string name="replace_link_hint">New direct URL for same file</string>
+    <string name="open_file">Open</string>
+
+    <string name="section_engines">Engine Center</string>
+    <string name="engine_routing_mode">Routing mode</string>
+    <string name="engine_auto">Auto (Smart Fallback)</string>
+    <string name="engine_test">Test</string>
+    <string name="engine_testing">Testing…</string>
+    <string name="cobalt_url_hint">Self-hosted Cobalt URL (optional)</string>
+    <string name="update_ytdlp">Update yt-dlp</string>
+    <string name="updating">Updating…</string>
+    <string name="section_engine">Engine &amp; Network</string>
+    <string name="section_storage">Storage &amp; Integrity</string>
+    <string name="section_appearance">Liquid Glass &amp; Theme</string>
+    <string name="theme">Theme</string>
+    <string name="amoled">AMOLED pure black</string>
+    <string name="lite">Lightweight mode</string>
+    <string name="blur">Glass blur</string>
+    <string name="wifi_only">Wi-Fi only</string>
+    <string name="smart_net">Smart network mode</string>
+    <string name="verify_hash">Compute SHA-256 on finish</string>
+    <string name="binary_units">Use binary size units (MiB/GiB)</string>
+    <string name="duplicate_found">Already exists (%1$s) · Download creates a numbered copy or resume existing:</string>
+    <string name="resume_existing">Resume existing</string>
+    <string name="no_subtitles">No subtitles available for this video</string>
+    <string name="batch_added">Added %1$d links to queue</string>
+    <string name="section_updates">App Updates (Google Drive)</string>
+    <string name="check_updates">Check for updates</string>
+    <string name="checking_updates">Checking…</string>
+    <string name="up_to_date">You are on the latest version</string>
+    <string name="download_update">Download &amp; verify APK</string>
+    <string name="manifest_id_hint">Drive update manifest File ID</string>
+    <string name="connections">Connections per file: %1$d</string>
+    <string name="parallel">Parallel downloads: %1$d</string>
+    <string name="speed_limit">Speed limit: %1$s</string>
+    <string name="unlimited">Unlimited</string>
+    <string name="save_folder">Save folder</string>
+    <string name="folder_default">Downloads/ADM Glass (MediaStore)</string>
+    <string name="folder_custom">Custom SAF folder</string>
+    <string name="pick_folder">Choose folder</string>
+    <string name="reset_folder">Reset</string>
+
+    <string name="notif_channel">Active downloads</string>
+    <string name="notif_preparing">Preparing download…</string>
+    <string name="notif_multi">Downloading %1$d files</string>
+</resources>

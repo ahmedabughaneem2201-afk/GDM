@@ -1,0 +1,51 @@
+// ADM Glass engine boundary. The native part is Zajil (GPL-3.0, motalim-ai and contributors),
+// built from the pinned revision in scripts/zajil.sh. Generated output never enters Git.
+plugins {
+    alias(libs.plugins.library)
+}
+
+def zajilOut = layout.buildDirectory.dir('generated/zajil')
+
+android {
+    namespace = 'com.abdallahaler.admglass.engine'
+    compileSdk = 37
+    ndkVersion = '29.0.14206865'
+    defaultConfig {
+        minSdk = 26
+        ndk { abiFilters 'arm64-v8a' }
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    sourceSets {
+        main {
+            kotlin.srcDirs += zajilOut.map { it.dir('kotlin') }.get().asFile
+            jniLibs.srcDirs += zajilOut.map { it.dir('jniLibs') }.get().asFile
+            assets.srcDirs += zajilOut.map { it.dir('notices') }.get().asFile
+        }
+    }
+}
+
+// Builds libzajil_android.so (arm64-v8a, API 26) and its UniFFI Kotlin bindings.
+// Skip with -Padm.skipZajil=true only when the generated directory already exists.
+def ndkPath = androidComponents.sdkComponents.ndkDirectory.map { it.asFile.absolutePath }
+def buildZajil = tasks.register('buildZajil', Exec) {
+    def script = rootProject.file('scripts/zajil.sh')
+    def out = zajilOut.get().asFile
+    inputs.file(script)
+    outputs.dir(out)
+    onlyIf { !project.hasProperty('adm.skipZajil') }
+    doFirst { environment 'ANDROID_NDK_HOME', ndkPath.get() }
+    commandLine 'bash', script.absolutePath, 'build', out.absolutePath
+}
+tasks.named('preBuild') { dependsOn buildZajil }
+
+dependencies {
+    // UniFFI's Kotlin bindings call the engine through JNA (Apache-2.0 / LGPL-2.1).
+    implementation("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
+    implementation libs.okhttp
+    testImplementation libs.junit
+}

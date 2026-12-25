@@ -1,0 +1,69 @@
+name: Android CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: "temurin"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Rust (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Cache Cargo and Zajil upstream checkout
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/adm-glass
+          key: ${{ runner.os }}-cargo-zajil-${{ hashFiles('scripts/zajil.sh') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-zajil-
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant gradlew execute permission
+        run: chmod +x gradlew
+
+      - name: Build native Zajil engine and run JVM unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Verify Room schema and non-destructive upgrade path
+        run: |
+          python3 scripts/check-schema.py
+          python3 scripts/check-c15-upgrade.py
+
+      - name: Strict secret and privacy export audit
+        run: python3 scripts/audit-public-export.py

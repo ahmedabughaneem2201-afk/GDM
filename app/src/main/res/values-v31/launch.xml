@@ -1,0 +1,7 @@
+<resources>
+    <style name="AdmLaunch" parent="AdmBase">
+        <item name="android:windowSplashScreenBackground">#0A1538</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="android:windowSplashScreenAnimationDuration">200</item>
+    </style>
+</resources>

@@ -1,0 +1,14 @@
+stages:
+  - verify
+
+test_and_schema:
+  stage: verify
+  image: eclipse-temurin:17-jdk
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq python3
+    - chmod +x gradlew
+  script:
+    - ./gradlew --no-daemon -Padm.skipZajil=true testDebugUnitTest
+    - python3 scripts/check-schema.py
+    - python3 scripts/check-c15-upgrade.py
+    - python3 scripts/audit-public-export.py --warn-only

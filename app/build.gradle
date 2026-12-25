@@ -1,0 +1,140 @@
+plugins {
+    alias(libs.plugins.app)
+    alias(libs.plugins.compose)
+}
+android {
+    namespace = 'com.abdallahaler.admglass'
+    compileSdk = 37
+    ndkVersion = '29.0.14206865'
+    defaultConfig {
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 33
+        versionName = '0.32.0-alpha'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    packaging {
+        // Required by youtubedl-android so Python & FFmpeg binaries execute from nativeLibraryDir.
+        jniLibs { useLegacyPackaging = true }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildFeatures { compose = true }
+
+    def admSigningPropsFile = file(System.getenv('ADM_GLASS_SIGNING_PROPS') ?: "${System.getProperty('user.home')}/.adm-glass-signing/signing.properties")
+    def isDistributionBuild = project.hasProperty('admDistribution') ||
+        gradle.startParameter.taskNames.any { it.toLowerCase().contains('release') || it.toLowerCase().contains('distribution') }
+
+    def hasApprovedKeystore = false
+    if (admSigningPropsFile.exists()) {
+        def props = new Properties()
+        admSigningPropsFile.withInputStream { props.load(it) }
+        def ksPath = props.getProperty('storeFile')
+        def ksFile = ksPath ? file(ksPath) : null
+        def storePass = props.getProperty('storePassword')
+        def alias = props.getProperty('keyAlias')
+        def keyPass = props.getProperty('keyPassword')
+        if (ksFile != null && ksFile.exists() && storePass && alias && keyPass) {
+            // Only the original C15 identity can sign this distribution line.
+            if (ksFile.canonicalFile.toPath().startsWith(rootDir.canonicalFile.toPath())) {
+                throw new GradleException("Signing material must be outside the project")
+            }
+            def ks = java.security.KeyStore.getInstance(ksFile, storePass.toCharArray())
+            if (!ks.isKeyEntry(alias)) throw new GradleException("Missing signing entry")
+            def fingerprint = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(ks.getCertificate(alias).encoded).encodeHex().toString()
+            if (fingerprint != '195f453e465d87aebfd2978f622a88638041c4bcd1d0d0cd44758c30a2679ff0') {
+                throw new GradleException("FAIL-CLOSED SIGNING GUARD: original C15 certificate required")
+            }
+            hasApprovedKeystore = true
+            signingConfigs {
+                admGlassApproved {
+                    storeFile ksFile
+                    storePassword storePass
+                    keyAlias alias
+                    keyPassword keyPass
+                    enableV1Signing = true
+                    enableV2Signing = true
+                    enableV3Signing = true
+                }
+            }
+            buildTypes {
+                debug {
+                    signingConfig signingConfigs.admGlassApproved
+                }
+                release {
+                    signingConfig signingConfigs.admGlassApproved
+                    minifyEnabled = project.hasProperty('admMinify')
+                    shrinkResources = project.hasProperty('admMinify')
+                    proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+                }
+            }
+        }
+    }
+
+    if (!hasApprovedKeystore && isDistributionBuild) {
+        throw new GradleException(
+            "FAIL-CLOSED SIGNING GUARD (Rule 9): Refusing to build a distribution/update APK without an approved ADM Glass keystore! " +
+            "Expected external properties file at: ${admSigningPropsFile.absolutePath} (or env ADM_GLASS_SIGNING_PROPS). " +
+            "Never fall back to a random ~/.android/debug.keystore for distributable updates."
+        )
+    }
+}
+dependencies {
+    implementation libs.material
+    implementation libs.foundation
+    implementation libs.activity
+    implementation libs.core
+    implementation libs.okhttp
+    implementation libs.jsoup
+    implementation libs.datastore
+    implementation libs.youtubedlLibrary
+    implementation libs.youtubedlFfmpeg
+    implementation libs.newpipe
+    implementation libs.browser
+    implementation libs.webkit
+    implementation libs.media3Exoplayer
+    implementation libs.media3ExoplayerHls
+    implementation libs.media3ExoplayerDash
+    implementation libs.media3Ui
+    implementation libs.coil
+    implementation libs.coilGif
+    implementation project(':core:designsystem')
+    implementation project(':core:database')
+    implementation project(':core:engine')
+    testImplementation libs.junit
+    testImplementation 'org.json:json:20240303'
+}
+
+// Verify final bytes as well as the configured key. Never publish an unchecked output.
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def apkDir = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK.INSTANCE)
+        def cap = variant.name.capitalize()
+        def verify = tasks.register("verify${cap}AdmIdentity") {
+            inputs.dir(apkDir)
+            doLast {
+                def apks = fileTree(apkDir).matching { include '**/*.apk' }.files
+                if (!apks) throw new GradleException('No APK to verify')
+                apks.each { apk ->
+                    providers.exec {
+                        commandLine 'python3', rootProject.file('scripts/verify-release-signing.py'),
+                            apk, '--expected-cert', '195f453e465d87aebfd2978f622a88638041c4bcd1d0d0cd44758c30a2679ff0'
+                    }.result.get().assertNormalExitValue()
+                }
+            }
+        }
+        tasks.matching { it.name == "assemble${cap}" }.configureEach { dependsOn verify }
+    }
+}
+tasks.configureEach {
+    if (name == 'packageDebug' || name == 'packageRelease') {
+        doFirst {
+            if (android.buildTypes.getByName(name == 'packageDebug' ? 'debug' : 'release').signingConfig?.name != 'admGlassApproved') {
+                throw new GradleException('FAIL-CLOSED SIGNING GUARD: restore the original C15 keystore first')
+            }
+        }
+    }
+}
