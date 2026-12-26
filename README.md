@@ -35,16 +35,18 @@
 
 ## Installation | التثبيت
 
-1. Download the latest ARM64 APK from [**GitHub Releases**](https://github.com/ahmedabughaneem2201-afk/GDM/releases/tag/v0.32.0-alpha):
-   - **`ADM-Glass-0.32.0-alpha-C33.apk`** (`73,861,741` bytes)
-   - **`ADM-Glass-C32-to-C33.adm8`** (`4,367,510` bytes — optional delta update for existing `v0.31.0-alpha` users)
+1. Download the latest ARM64 APK from [**GitHub Releases**](https://github.com/ahmedabughaneem2201-afk/GDM/releases/tag/v0.37.0-alpha):
+   - **`ADM-Glass-0.37.0-alpha-C38.apk`** (`73,920,513` bytes)
+   - **`ADM-Glass-C37-to-C38.adm8`** (4,470,858 bytes)
+   - **`ADM-Glass-C33-to-C38.adm8`** (15,148,767 bytes)
+   - [C38 playback guide and limitations · دليل المعاينة](docs/C38.md)
 2. Verify checksums against `SHA256SUMS.txt` on the release page:
    ```bash
    sha256sum -c SHA256SUMS.txt
    ```
 3. Verify the APK signing certificate before installing:
    ```bash
-   apksigner verify --print-certs ADM-Glass-0.32.0-alpha-C33.apk
+   apksigner verify --print-certs ADM-Glass-0.37.0-alpha-C38.apk
    ```
    Expected **Signer #1 certificate SHA-256** (kept consistent for seamless in-place upgrades with zero data loss):
    ```text

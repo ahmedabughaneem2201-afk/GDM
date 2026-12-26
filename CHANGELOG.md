@@ -1,3 +1,19 @@
+# v0.37.0-alpha · C38
+
+## العربية
+
+أصبح خيار «فتح بواسطة» متاحًا بجانب «مشاهدة» في بطاقة الفيديو. عند تنزيل فيديو مباشر بمحرك OkHttp ينتظر التطبيق الأجزاء الناقصة بدل تمرير فراغات للمشغّل. فعّل وضع المشاهدة مع المحرك التلقائي للتنزيلات الجديدة.
+
+- من C37 الرسمي استخدم ملف C37-to-C38. من إصدار GitHub السابق استخدم C33-to-C38.
+- إذا اختلفت بصمة الإصدار المثبّت، استخدم APK الكامل المطابق للتوقيع فوق التطبيق الحالي. لا تحذف التطبيق.
+- قد يحتاج بعض الفيديو إلى الفهرس أو دمج الصوت. قد تتوقف المعاينة عند ضعف الشبكة أو عدم توافق المشغّل. لم تُختبر المعاينة على هاتف فعلي بعد.
+
+## English
+
+ARM64 · Android 8.0+ · versionCode 38. Choose **Open with** on a video card to open a supported partial file in an external player. Verified direct-download ranges can wait up to 12 seconds per read. Paused previews need a saved range map. Not every stream, codec or player supports early playback.
+
+Use the exact C33 or C37 patch only for a matching base APK. Otherwise use the signed full APK. Check SHA256SUMS.txt. Both deltas reconstructed the release byte for byte on the host. 234 JVM and 6 SQLite checks passed. Physical Android testing remains pending.
+
 # Changelog
 
 All notable public releases of **GDM (Glass Download Manager)** are documented here.

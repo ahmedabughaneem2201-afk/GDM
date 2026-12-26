@@ -172,7 +172,7 @@ object AppUpdater {
             }
 
             val (matchedDelta, reason) = selectMatchingDelta(
-                deltas = deltaList,
+                deltas = deltaList.filter { it.targetVersionCode == verCode },
                 currentVersionCode = currentVersionCode,
                 installedApkSha256 = installedApkSha256,
                 isSplitApk = isSplitApk,
@@ -230,9 +230,10 @@ object AppUpdater {
             return null to "لا يوجد ملف فرق مخصص للنسخة المثبّتة (v$currentVersionCode)؛ يمكنك استخدام APK الكامل."
         }
         val shaNorm = installedApkSha256?.lowercase()
-        val exact = byVersion.firstOrNull { d ->
-            d.baseApkSha256.isBlank() || (shaNorm != null && d.baseApkSha256 == shaNorm)
-        }
+        val exact = byVersion.filter { d ->
+            d.sizeBytes > 0 && d.algorithm in setOf("adm8-copy-insert-zlib-v1", "adm8-zip-copy-insert-zlib-v1") &&
+                (d.baseApkSha256.isBlank() || (shaNorm != null && d.baseApkSha256 == shaNorm))
+        }.minWithOrNull(compareBy<DeltaArtifact> { it.baseApkSha256.isBlank() }.thenBy { it.sizeBytes })
         return if (exact != null) {
             exact to null
         } else {

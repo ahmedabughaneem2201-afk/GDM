@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PolicyTest {
+    @Test fun smartSharesConnectionsButManualStaysExplicit() {
+        val wifi = NetInfo(true, true, false, 100_000)
+        assertEquals(2, NetworkPolicy.connections(8, wifi, TransferMode.SMART, hostTransfers = 3))
+        assertEquals(1, NetworkPolicy.connections(8, wifi, TransferMode.SMART, fileSizeBytes = 3L * 1024 * 1024))
+        assertEquals(8, NetworkPolicy.connections(8, wifi, TransferMode.MANUAL, hostTransfers = 3))
+        assertEquals(1, NetworkPolicy.connections(8, wifi, TransferMode.SMART, rangeVerified = false))
+    }
+
     @Test fun runIdRoundTripsAndSeparatesAttempts() {
         val a = RunId.of(42, 1)
         val b = RunId.of(42, 2)

@@ -87,6 +87,9 @@ fun SmartMediaExplorerSheet(
     var selectedIds by remember(pageUrl) { mutableStateOf<Set<String>>(emptySet()) }
     val prefs=LocalContext.current.getSharedPreferences("browser-controls",0)
     var advanced by remember { mutableStateOf(prefs.getBoolean("advanced",false)) }
+    var quickFilters by remember(pageUrl, selectedTab) { mutableStateOf(emptySet<MediaQuickFilter>()) }
+    var quality by remember { mutableIntStateOf(prefs.getInt("preferredHeight", Int.MAX_VALUE)) }
+    var pendingExport by remember { mutableStateOf(emptyList<String>()) }
     var folder by remember(pageUrl) { mutableStateOf("") }
     var previewCandidate by remember { mutableStateOf<MediaCandidate?>(null) }
     var detailCandidate by remember { mutableStateOf<MediaCandidate?>(null) }
@@ -94,9 +97,10 @@ fun SmartMediaExplorerSheet(
 
     // Real SAF UTF-8 TXT export launcher
     val exportTxtLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        if (uri != null) {
-            val chosen = candidates.filter { it.eligibility == DownloadEligibility.READY && !it.isDecorativeIcon && (selectedIds.isEmpty() || it.id in selectedIds) }
-            val payload = chosen.joinToString("\n") { it.url }
+        val chosen = pendingExport
+        pendingExport = emptyList()
+        if (uri != null && chosen.isNotEmpty()) {
+            val payload = chosen.joinToString("\n")
             scope.launch {
                 val res = withContext(Dispatchers.IO) {
                     runCatching {
@@ -128,15 +132,15 @@ fun SmartMediaExplorerSheet(
     var server by remember(pageUrl) { mutableStateOf<String?>(null) }
     val servers = remember(visiblePool) { visiblePool.filter { it.isVideoLike }.groupBy { it.server() }.filterKeys { it.isNotBlank() } }
     val activeServer = server?.takeIf { selectedTab == ExplorerTabFilter.VIDEOS && it in servers }
-    val tabFiltered = remember(visiblePool, selectedTab, activeServer) {
-        visiblePool.filter { it.category.matchesTab(selectedTab) && (activeServer == null || it.server() == activeServer) }
+    val tabFiltered = remember(visiblePool, selectedTab, activeServer, quickFilters) {
+        visiblePool.filter { it.category.matchesTab(selectedTab) && (activeServer == null || it.server() == activeServer) && quickFilters.all { rule -> rule.accepts(it) } }
     }
 
     val availableFormats = remember(tabFiltered) {
         tabFiltered.map { it.containerExt.uppercase() }.distinct().sorted()
     }
 
-    LaunchedEffect(selectedTab) { selectedFormat = null }
+    LaunchedEffect(selectedTab, activeServer, quickFilters) { selectedFormat = null }
 
     val filteredSorted = remember(tabFiltered, selectedFormat, search, sortOrder, freezeOrder, frozenIds) {
         val afterFormat = if (selectedFormat == null) tabFiltered else tabFiltered.filter { it.containerExt.equals(selectedFormat, ignoreCase = true) }
@@ -165,7 +169,17 @@ fun SmartMediaExplorerSheet(
     val selectedItems = remember(candidates, selectedIds) {
         candidates.filter { it.id in selectedIds && it.eligibility == DownloadEligibility.READY }
     }
-    val selectionSummary = remember(selectedItems) { MediaExplorerSorter.summarizeSelection(selectedItems) }
+    val batch = remember(selectedItems, quality) {
+        selectedItems.map { it.toDownloadRequest(it.preferredVariant(quality)) }
+    }
+    val selectionSummary = remember(batch, selectedItems) {
+        MediaExplorerSorter.summarizeSelection(selectedItems.zip(batch) { item, request ->
+            item.copy(sizeBytes = request.sizeBytes, sizeKind = request.sizeKind)
+        })
+    }
+    val exportUrls = remember(selectedItems, filteredSorted) {
+        selectedItems.ifEmpty { filteredSorted }.exportableUrls()
+    }
     val videoCount = tabCounts[ExplorerTabFilter.VIDEOS] ?: 0
 
     ModalBottomSheet(
@@ -382,6 +396,32 @@ fun SmartMediaExplorerSheet(
                         }
                     }
 
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        MediaQuickFilter.entries.forEach { rule ->
+                            val enabled = rule in quickFilters
+                            FilterChip(selected = enabled,
+                                onClick = { quickFilters = if (enabled) quickFilters - rule else quickFilters + rule },
+                                label = { Text(if (ar) rule.ar else rule.en) })
+                        }
+                    }
+                    if (visiblePool.any { it.variants.any { v -> !v.isAudioOnly } }) {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(if (ar) "الجودة المفضّلة" else "Preferred quality",
+                                style = MaterialTheme.typography.labelMedium)
+                            listOf(Int.MAX_VALUE, 1080, 720, 480, 360).forEach { height ->
+                                FilterChip(selected = quality == height, onClick = {
+                                    quality = height
+                                    prefs.edit().putInt("preferredHeight", height).apply()
+                                }, label = {
+                                    Text(if (height == Int.MAX_VALUE) (if (ar) "الأعلى" else "Best") else "${height}p")
+                                })
+                            }
+                        }
+                    }
+
                     // Secondary Format Chips inside active tab
                     if (availableFormats.size > 1) {
                         Row(
@@ -556,7 +596,7 @@ fun SmartMediaExplorerSheet(
                     if (selectedItems.isNotEmpty()) Button(
                         enabled = selectedItems.isNotEmpty(),
                         onClick = {
-                            onDownloadBatch(selectedItems.map { it.toDownloadRequest(it.preferredVariant(Int.MAX_VALUE)).copy(folder=folder) }, true)
+                            onDownloadBatch(batch.map { it.copy(folder = folder) }, true)
                             selectedIds = emptySet()
                             onDismiss()
                         },
@@ -566,7 +606,7 @@ fun SmartMediaExplorerSheet(
                     if (selectedItems.isNotEmpty()) FilledTonalButton(
                         enabled = selectedItems.isNotEmpty(),
                         onClick = {
-                            onDownloadBatch(selectedItems.map { it.toDownloadRequest(it.preferredVariant(Int.MAX_VALUE)).copy(folder=folder) }, false)
+                            onDownloadBatch(batch.map { it.copy(folder = folder) }, false)
                             selectedIds = emptySet()
                             statusNotice = if (ar) "حُفظت المهام متوقفة في قائمة الانتظار" else "Saved paused to queue"
                         },
@@ -574,19 +614,22 @@ fun SmartMediaExplorerSheet(
                         Text(if (ar) "حفظ متوقف" else "Save Paused", maxLines = 1)
                     }
                     OutlinedButton(
-                        enabled = visiblePool.isNotEmpty(),
+                        enabled = exportUrls.isNotEmpty(),
                         onClick = {
-                            val list = selectedItems.ifEmpty { filteredSorted.filter { it.eligibility == DownloadEligibility.READY } }
+                            val list = exportUrls
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("ADM Media URLs", list.joinToString("\n") { it.url }))
+                            cm?.setPrimaryClip(ClipData.newPlainText("ADM Media URLs", list.joinToString("\n")))
                             statusNotice = if (ar) "تم نسخ ${list.size} رابط" else "Copied ${list.size} URL(s)"
                         },
                     ) {
                         Text(if (ar) "نسخ الروابط" else "Copy URLs", maxLines = 1)
                     }
                     OutlinedButton(
-                        enabled = visiblePool.isNotEmpty(),
-                        onClick = { exportTxtLauncher.launch("adm-media-links.txt") },
+                        enabled = exportUrls.isNotEmpty(),
+                        onClick = {
+                            pendingExport = exportUrls
+                            exportTxtLauncher.launch("adm-media-links.txt")
+                        },
                     ) {
                         Text(if (ar) "تصدير TXT (SAF)" else "Export TXT", maxLines = 1)
                     }
@@ -618,7 +661,7 @@ fun SmartMediaExplorerSheet(
     detailCandidate?.let { snapshot ->
         val target=candidates.firstOrNull { it.id==snapshot.id && it.url==snapshot.url } ?: return@let
         MediaCandidateDetailDialog(
-            preferred = Int.MAX_VALUE, advanced = advanced,
+            preferred = quality, advanced = advanced,
             candidate = target,
             ar = ar,
             onDismiss = { detailCandidate = null },

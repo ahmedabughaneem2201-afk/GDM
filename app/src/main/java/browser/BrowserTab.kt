@@ -2,6 +2,8 @@ package com.abdallahaler.admglass.browser
 
 import com.abdallahaler.admglass.downloads.Formatters
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -22,7 +24,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -103,6 +104,10 @@ fun BrowserRoute(
     onNavigateBackToDownloads: () -> Unit,
 ) {
     val context = LocalContext.current
+    val homePrefs = remember { context.getSharedPreferences("browser-controls", 0) }
+    var showResume by remember { mutableStateOf(homePrefs.getBoolean("resume36", homePrefs.getBoolean("homeRecent34", true))) }
+    var showMediaPill by remember { mutableStateOf(homePrefs.getBoolean("mediaPill36", true)) }
+    var showRecent by remember { mutableStateOf(homePrefs.getBoolean("homeRecent34", true)) }
     val focusManager = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
     val palette = MaterialTheme.colorScheme
@@ -460,7 +465,7 @@ fun BrowserRoute(
                         // Trailing omnibox action: Clear/Paste while editing, Stop/Reload otherwise
                         if (omniboxEditing) {
                             if (omniboxText.isNotEmpty()) {
-                                IconButton(onClick = { omniboxText = "" }, modifier = Modifier.size(36.dp)) {
+                                IconButton(onClick = { omniboxText = "" }, modifier = Modifier.size(48.dp)) {
                                     GlassIcon(AdmIcon.Close, size = 16.dp, tint = palette.onSurfaceVariant)
                                 }
                             } else {
@@ -474,7 +479,7 @@ fun BrowserRoute(
                                             sessionManager.navigateActive(clip)
                                         }
                                     },
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(48.dp),
                                 ) {
                                     GlassIcon(AdmIcon.Paste, size = 16.dp, tint = palette.primary)
                                 }
@@ -482,7 +487,7 @@ fun BrowserRoute(
                         } else if (!activeTab.isStartPage) {
                             IconButton(
                                 onClick = { sessionManager.reloadOrStop() },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 GlassIcon(
                                     icon = if (activeTab.isLoading) AdmIcon.Close else AdmIcon.Retry,
@@ -497,7 +502,7 @@ fun BrowserRoute(
                                     val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
                                     if (clip.isNotEmpty()) sessionManager.navigateActive(clip)
                                 },
-                                modifier = Modifier.size(36.dp),
+                                modifier = Modifier.size(48.dp),
                             ) {
                                 GlassIcon(AdmIcon.Paste, size = 16.dp, tint = palette.onSurfaceVariant)
                             }
@@ -683,9 +688,9 @@ fun BrowserRoute(
                 when {
                     activeTab.isStartPage -> {
                         BrowserStartPage(
-                            recent = (activeTab.trail.lastOrNull()?.let { step ->
-                                uiState.history.find { it.url==step.url }?: BrowserHistoryItem(step.url,step.url,y=step.y)
-                            } ?: uiState.history.firstOrNull())?.takeUnless { activeTab.isPrivate },
+                            recent = if (showResume) uiState.watched.continueWatching(activeTab.isPrivate) else null,
+                            pages = if (showRecent && !activeTab.isPrivate) uiState.history.take(3) else emptyList(),
+                            forget = { sessionManager.forgetWatch(it) },
                             ar = ar,
                             bookmarks = bookmarks,
                             layer = effectiveChromeBackdrop,
@@ -790,7 +795,7 @@ fun BrowserRoute(
                 }
             }
             // 2.9 Floating Liquid Glass Media Detection Pill (ADM-032-C33 Ultra)
-            if (!uiState.fullScreenReadingMode && !slim && videoCount > 0) {
+            if (showMediaPill && !uiState.fullScreenReadingMode && !slim && videoCount > 0) {
                 var dismissedPillUrl by remember { mutableStateOf<String?>(null) }
                 val currentKey = activeTab.committedUrl.ifBlank { activeTab.id.toString() }
                 if (dismissedPillUrl != currentKey) {
@@ -813,7 +818,8 @@ fun BrowserRoute(
                         ) {
                             GlassIcon(AdmIcon.Play, size = 16.dp, tint = palette.onPrimaryContainer)
                             Text(
-                                text = if (ar) "تم اكتشاف $videoCount فيديو • اضغط للتحميل" else "$videoCount video(s) detected • Tap to download",
+                                modifier = Modifier.weight(1f, fill = false),
+                                text = if (ar) "عرض الفيديوهات ($videoCount)" else "View videos ($videoCount)",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = palette.onPrimaryContainer,
@@ -824,8 +830,8 @@ fun BrowserRoute(
                                 source = null,
                                 icon = AdmIcon.Close,
                                 onClick = { dismissedPillUrl = currentKey },
-                                buttonSize = 26.dp,
-                                touchSize = 32.dp,
+                                buttonSize = 34.dp,
+                                touchSize = 48.dp,
                                 iconSize = 14.dp,
                                 contentColor = palette.onPrimaryContainer,
                             )
@@ -835,7 +841,6 @@ fun BrowserRoute(
             }
             // 3. Sleek Docked Bottom Liquid Glass Toolbar (replaces overlapping pills & floating FAB)
             if (!uiState.fullScreenReadingMode && !slim) {
-                val scanInteraction = remember { MutableInteractionSource() }
                 val hasVideos = activeTab.player != null || videoCount > 0 || uiState.activeSiteRecognition?.kind == RecognizedSiteKind.PLAYLIST_PAGE
                 OpticalGlassSurface(
                     source = effectiveChromeBackdrop,
@@ -850,120 +855,75 @@ fun BrowserRoute(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp)
-                            .padding(horizontal = 8.dp),
+                            .heightIn(min = 62.dp)
+                            .padding(horizontal = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val canGoBack = !activeTab.isStartPage || activeTab.openerId != null
-                        GlassIconButton(
-                            source = effectiveChromeBackdrop,
-                            icon = AdmIcon.Back,
-                            onClick = { if (canGoBack) sessionManager.goBack() },
-                            enabled = canGoBack,
-                            buttonSize = 40.dp,
-                            iconSize = 18.dp,
-                            contentDescription = if (ar) "رجوع" else "Back",
-                        )
-                        GlassIconButton(
-                            source = effectiveChromeBackdrop,
-                            icon = AdmIcon.Forward,
-                            onClick = { if (activeTab.canGoForward) sessionManager.goForward() },
-                            enabled = activeTab.canGoForward,
-                            buttonSize = 40.dp,
-                            iconSize = 18.dp,
-                            contentDescription = if (ar) "تقدم" else "Forward",
-                        )
-
-                        // Center/Accent Media Detector Pill (count = real videos only!)
-                        Surface(
-                            shape = CircleShape,
-                            color = if (hasVideos) palette.primary else palette.surfaceContainerHighest,
-                            modifier = Modifier
-                                .height(42.dp)
-                                .clip(CircleShape)
-                                .elasticPress(clipShape = CircleShape)
-                                .clickable(
-                                    enabled = !scanningNow && !activeTab.isStartPage && !activeTab.rendererCrashed,
-                                    interactionSource = scanInteraction,
-                                    indication = ripple(bounded = true, color = if (hasVideos) palette.onPrimary else palette.primary),
-                                ) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    scope.launch {
-                                        scanningNow = true
-                                        noticeText = null
-                                        sessionManager.scanActiveTabMedia()
-                                        scanningNow = false
-                                        if (sessionManager.state.value.activeTab.id == activeTab.id) showMediaExplorer = true
+                        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+                        @Composable fun tool(icon: AdmIcon, label: String, enabled: Boolean = true,
+                            count: Int = 0, highlight: Boolean = false, click: () -> Unit) {
+                            val ink = when {
+                                !enabled -> palette.onSurface.copy(alpha = .4f)
+                                highlight -> palette.onPrimary
+                                else -> palette.onSurface
+                            }
+                            val source = remember { MutableInteractionSource() }
+                            val pressed by source.collectIsPressedAsState()
+                            Column(Modifier.weight(if (highlight) 1.22f else 1f).heightIn(min = 54.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (highlight) palette.primary else Color.Transparent)
+                                .clickable(interactionSource = source, indication = androidx.compose.foundation.LocalIndication.current, enabled = enabled, onClick = click).padding(vertical = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    val glyph = when (icon) {
+                                        AdmIcon.Back -> BrowserGlyph.Back
+                                        AdmIcon.Forward -> BrowserGlyph.Forward
+                                        AdmIcon.Tabs -> BrowserGlyph.Tabs
+                                        AdmIcon.More -> BrowserGlyph.More
+                                        AdmIcon.Add -> BrowserGlyph.Add
+                                        AdmIcon.Play -> BrowserGlyph.Player
+                                        else -> BrowserGlyph.Media
                                     }
+                                    BrowserSymbol(glyph, ink, if (enabled && !highlight) palette.primary else ink,
+                                        pressed, size = 23.dp, enter = false)
+                                    if (count > 0) Text(if (count > 99) "99+" else count.toString(), color = ink,
+                                        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                 }
-                                .semantics { contentDescription = "Detected Videos ($videoCount)" },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (scanningNow) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp,
-                                        color = if (hasVideos) palette.onPrimary else palette.primary,
-                                    )
-                                } else {
-                                    GlassIcon(
-                                        AdmIcon.Video,
-                                        size = 18.dp,
-                                        tint = if (hasVideos) palette.onPrimary else palette.primary,
-                                    )
-                                }
-                                Text(
-                                    text = when {
-                                        scanningNow -> if (ar) "فحص..." else "Scan..."
-                                        videoCount > 99 -> "99+"
-                                        videoCount > 0 -> "$videoCount"
-                                        else -> if (ar) "وسائط" else "Media"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (hasVideos) palette.onPrimary else palette.onSurface,
-                                    maxLines = 1,
-                                )
+                                Text(label, color = ink, style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-
-                        // Tabs Counter Button (`[N]`)
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .clickable { sessionManager.capturePreview(activeTab.id); showTabsSheet = true }
-                                .semantics { contentDescription = "Tabs (${uiState.tabs.size})" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .border(1.75.dp, if (activeTab.isPrivate) palette.tertiary else palette.onSurface, RoundedCornerShape(7.dp)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    "${uiState.tabs.size}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (activeTab.isPrivate) palette.tertiary else palette.onSurface,
-                                )
+                        tool(if (rtl) AdmIcon.Forward else AdmIcon.Back, if (ar) "رجوع" else "Back", canGoBack) {
+                            sessionManager.goBack()
+                        }
+                        tool(if (rtl) AdmIcon.Back else AdmIcon.Forward, if (ar) "تقدّم" else "Forward", activeTab.canGoForward) {
+                            sessionManager.goForward()
+                        }
+                        if (activeTab.isStartPage) {
+                            tool(AdmIcon.Add, if (ar) "جديد" else "New", highlight = true) {
+                                sessionManager.newTab(isPrivate = activeTab.isPrivate)
+                            }
+                        } else {
+                            tool(if (hasVideos) AdmIcon.Play else AdmIcon.Downloads, if (scanningNow) "…" else if (ar) "وسائط" else "Media",
+                                !scanningNow && !activeTab.rendererCrashed, videoCount, hasVideos) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                scope.launch {
+                                    scanningNow = true
+                                    noticeText = null
+                                    try {
+                                        sessionManager.scanActiveTabMedia()
+                                        if (sessionManager.state.value.activeTab.id == activeTab.id) showMediaExplorer = true
+                                    } finally { scanningNow = false }
+                                }
                             }
                         }
-
-                        GlassIconButton(
-                            source = effectiveChromeBackdrop,
-                            icon = AdmIcon.More,
-                            onClick = { showMoreMenu = true },
-                            buttonSize = 40.dp,
-                            iconSize = 18.dp,
-                            contentDescription = if (ar) "القائمة" else "Menu",
-                        )
+                        tool(AdmIcon.Tabs, if (ar) "تبويبات" else "Tabs", count = uiState.tabs.size) {
+                            sessionManager.capturePreview(activeTab.id)
+                            showTabsSheet = true
+                        }
+                        tool(AdmIcon.More, if (ar) "المزيد" else "More") { showMoreMenu = true }
                     }
                 }
             }
@@ -988,7 +948,7 @@ fun BrowserRoute(
             }
         }
         val resumeAt = if (replacement == null) activeTab.player?.resume ?: 0 else 0
-        if (!slim && resumeAt > 0 && !activeTab.isPrivate && !activeTab.isStartPage &&
+        if (showResume && !slim && resumeAt > 0 && !activeTab.isPrivate && !activeTab.isStartPage &&
             !uiState.fullScreenReadingMode && !activeTab.isLoading && !activeTab.rendererCrashed) {
             FilledTonalButton(
                 onClick = sessionManager::seekSavedPosition,
@@ -1001,173 +961,127 @@ fun BrowserRoute(
 
     // Categorized Browser Menu ModalBottomSheet (replaces 28-item DropdownMenu, preserves every action!)
     if (showMoreMenu) {
-        ModalBottomSheet(
-            onDismissRequest = { showMoreMenu = false },
-            containerColor = palette.surfaceContainerHigh,
-        ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                // Row 1 — 5 Quick Icon Actions
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    @Composable
-                    fun QuickAction(icon: AdmIcon, label: String, enabled: Boolean = true, onClick: () -> Unit) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.widthIn(min = 56.dp),
-                        ) {
-                            GlassIconButton(
-                                source = effectiveChromeBackdrop,
-                                icon = icon,
-                                onClick = { showMoreMenu = false; onClick() },
-                                enabled = enabled,
-                                buttonSize = 44.dp,
-                                iconSize = 20.dp,
-                                contentDescription = label,
-                            )
-                            Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    QuickAction(AdmIcon.Home, if (ar) "البداية" else "Home") { sessionManager.goHome() }
-                    QuickAction(
-                        AdmIcon.Bookmark,
-                        if (isBookmarked) (if (ar) "محفوظة" else "Saved") else (if (ar) "حفظ" else "Bookmark"),
-                        enabled = !activeTab.isStartPage && !activeTab.isPrivate,
-                    ) {
+        val closeMenu = { showMoreMenu = false }
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = closeMenu, sheetState = sheetState,
+            containerColor = palette.surfaceContainerLow, dragHandle = null) {
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (ar) "أدوات المتصفح" else "Browser tools", Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    GlassIconButton(source = null, icon = AdmIcon.Close, buttonSize = 32.dp,
+                        touchSize = 48.dp, iconSize = 17.dp, onClick = closeMenu,
+                        contentDescription = if (ar) "إغلاق" else "Close")
+                }
+                val pageOpen = !activeTab.isStartPage
+                ActionSection("", listOf(
+                    BrowserAction(BrowserGlyph.Home, if (ar) "البداية" else "Home") { sessionManager.goHome() },
+                    BrowserAction(BrowserGlyph.Bookmark, if (isBookmarked) (if (ar) "محفوظة" else "Saved")
+                        else (if (ar) "حفظ" else "Save"), enabled = pageOpen && !activeTab.isPrivate, selected = isBookmarked) {
                         if (isBookmarked) onDeleteBookmark(activeTab.committedUrl)
                         else onSaveBookmark(activeTab.committedUrl, activeTab.title)
-                    }
-                    QuickAction(AdmIcon.Share, if (ar) "مشاركة" else "Share", enabled = !activeTab.isStartPage) {
-                        shareText(activeTab.committedUrl)
-                    }
-                    QuickAction(AdmIcon.Link, if (ar) "نسخ" else "Copy", enabled = !activeTab.isStartPage) {
-                        copyUrl(activeTab.committedUrl)
-                    }
-                    QuickAction(AdmIcon.Open, "Chrome", enabled = !activeTab.isStartPage) {
-                        openInCustomTab(activeTab.committedUrl)
-                    }
-                }
+                    },
+                    BrowserAction(BrowserGlyph.Share, if (ar) "مشاركة" else "Share", enabled = pageOpen) { shareText(activeTab.committedUrl) },
+                    BrowserAction(BrowserGlyph.Copy, if (ar) "نسخ" else "Copy", enabled = pageOpen) { copyUrl(activeTab.committedUrl) },
+                    BrowserAction(BrowserGlyph.External, if (ar) "خارجي" else "External", enabled = pageOpen) { openInCustomTab(activeTab.committedUrl) }
+                ), quick = true, dismiss = closeMenu)
+                HorizontalDivider(Modifier.padding(top = 10.dp), color = palette.outlineVariant.copy(alpha = .42f))
+                Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(top = 6.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val pageItems = buildList<BrowserAction> {
+                        add(BrowserAction(BrowserGlyph.Shield, (if (ar) "لوحة الحماية" else "Protection Panel")) { showShield = true })
+                        if (!activeTab.isStartPage) {
+                            val protOn = sessionManager.protectionEnabled(activeTab)
+                            val pLabel = if (ar) {
+                                if (protOn) "حجب الإعلانات (${activeTab.blockedRequests})" else "تفعيل الحجب"
+                            } else {
+                                if (protOn) "Blocking (${activeTab.blockedRequests})" else "Enable Blocking"
+                            }
+                            add(BrowserAction(BrowserGlyph.Block, pLabel, selected = protOn) { sessionManager.toggleProtection() })
+                            if (protOn) {
 
-                // Section 2 — Page & Protection Grid (2 columns)
-                Text(if (ar) "الصفحة والحماية" else "Page & Protection", style = MaterialTheme.typography.labelMedium, color = palette.primary)
-                val pageItems = buildList<Pair<String, () -> Unit>> {
-                    add((if (ar) "لوحة الحماية" else "Protection Panel") to { showShield = true })
-                    if (!activeTab.isStartPage) {
-                        val protOn = sessionManager.protectionEnabled(activeTab)
-                        val pLabel = if (ar) {
-                            if (protOn) "حجب الإعلانات (${activeTab.blockedRequests})" else "تفعيل الحجب"
-                        } else {
-                            if (protOn) "Blocking (${activeTab.blockedRequests})" else "Enable Blocking"
-                        }
-                        add(pLabel to { sessionManager.toggleProtection() })
-                        if (protOn) {
-                            val compatMark = if (activeTab.compatibilityPage == activeTab.committedUrl) "✓ " else ""
-                            add((compatMark + if (ar) "توافق المشغّل" else "Player Compat") to { sessionManager.togglePlayerMode() })
-                            add((if (ar) "مستوى الحماية" else "Shield Level") to { shieldPicker = true })
-                        }
-                        add((if (ar) "بحث في الصفحة" else "Find in Page") to { findInPageOpen = true })
-                        val jsOn = sessionManager.isJavaScriptEnabledFor(activeTab.committedUrl)
-                        add((if (jsOn) "✓ JS" else "JS Off") + (if (ar) " للموقع" else " (Site)") to {
-                            val enabledNow = sessionManager.toggleJavaScriptForCurrentHost()
-                            if (enabledNow != null) {
-                                noticeText = if (enabledNow) (if (ar) "تم تفعيل JavaScript لهذا الموقع" else "JavaScript enabled for site")
-                                else (if (ar) "تم تعطيل JavaScript لهذا الموقع" else "JavaScript disabled for site")
+                                add(BrowserAction(BrowserGlyph.Player, (if (ar) "توافق المشغّل" else "Player Compat"), selected = activeTab.compatibilityPage == activeTab.committedUrl) { sessionManager.togglePlayerMode() })
+                                add(BrowserAction(BrowserGlyph.Levels, (if (ar) "مستوى الحماية" else "Shield Level")) { shieldPicker = true })
                             }
-                        })
-                        add((if (ar) "طباعة / PDF" else "Print / PDF") to {
-                            val ok = (context as? android.app.Activity)?.let { sessionManager.printActiveTab(it) } == true
-                            if (!ok) noticeText = if (ar) "تعذر بدء الطباعة" else "Unable to start print"
-                        })
-                        add((if (ar) "حفظ أوفلاين .mht" else "Save Offline .mht") to {
-                            val dir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-                            sessionManager.saveActivePageArchive(dir) { path ->
-                                noticeText = if (path != null) (if (ar) "تم حفظ الصفحة للأوفلاين" else "Saved offline archive")
-                                else (if (ar) "تعذر حفظ الصفحة" else "Archive save failed")
+                            add(BrowserAction(BrowserGlyph.Find, (if (ar) "بحث في الصفحة" else "Find in Page")) { findInPageOpen = true })
+                            val jsOn = sessionManager.isJavaScriptEnabledFor(activeTab.committedUrl)
+                            add(BrowserAction(BrowserGlyph.Script, (if (ar) "جافاسكربت" else "JavaScript"), selected = jsOn) {
+                                val enabledNow = sessionManager.toggleJavaScriptForCurrentHost()
+                                if (enabledNow != null) {
+                                    noticeText = if (enabledNow) (if (ar) "تم تفعيل JavaScript لهذا الموقع" else "JavaScript enabled for site")
+                                    else (if (ar) "تم تعطيل JavaScript لهذا الموقع" else "JavaScript disabled for site")
+                                }
+                            })
+                            add(BrowserAction(BrowserGlyph.Print, (if (ar) "طباعة / PDF" else "Print / PDF")) {
+                                val ok = (context as? android.app.Activity)?.let { sessionManager.printActiveTab(it) } == true
+                                if (!ok) noticeText = if (ar) "تعذر بدء الطباعة" else "Unable to start print"
+                            })
+                            add(BrowserAction(BrowserGlyph.Offline, (if (ar) "حفظ أوفلاين .mht" else "Save Offline .mht")) {
+                                val dir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                                sessionManager.saveActivePageArchive(dir) { path ->
+                                    noticeText = if (path != null) (if (ar) "تم حفظ الصفحة للأوفلاين" else "Saved offline archive")
+                                    else (if (ar) "تعذر حفظ الصفحة" else "Archive save failed")
+                                }
+                            })
+                            add(BrowserAction(BrowserGlyph.Source, (if (ar) "عرض المصدر" else "View Source")) {
+                                sessionManager.capturePageSource { src ->
+                                    pageSourceText = src
+                                    showSourceDialog = true
+                                }
+                            })
+                            if (journalKey(activeTab.committedUrl, activeTab.isPrivate) != null) {
+                                add(BrowserAction(BrowserGlyph.Home, (if (ar) "تعيين كرئيسية" else "Set as Home")) { sessionManager.saveHome(activeTab.committedUrl) })
                             }
-                        })
-                        add((if (ar) "عرض المصدر" else "View Source") to {
-                            sessionManager.capturePageSource { src ->
-                                pageSourceText = src
-                                showSourceDialog = true
-                            }
-                        })
-                        if (journalKey(activeTab.committedUrl, activeTab.isPrivate) != null) {
-                            add((if (ar) "تعيين كرئيسية" else "Set as Home") to { sessionManager.saveHome(activeTab.committedUrl) })
                         }
+                        if (sessionManager.homepage() != null) {
+                            add(BrowserAction(BrowserGlyph.ClearHome, (if (ar) "مسح الرئيسية" else "Clear Home")) { sessionManager.saveHome(null) })
+                        }
+                        val deskLabel = stringResource(R.string.browser_desktop)
+                        add(BrowserAction(BrowserGlyph.Desktop, deskLabel, selected = activeTab.desktopMode) { sessionManager.toggleDesktopMode() })
+                        val darkLabel = (if (ar) "صفحات داكنة" else "Page Dark Mode")
+                        add(BrowserAction(BrowserGlyph.Moon, darkLabel, selected = uiState.webDarkMode) {
+                            val on = sessionManager.toggleWebDarkMode()
+                            noticeText = if (on) (if (ar) "تم تفعيل الوضع الداكن للصفحات" else "Page dark mode enabled")
+                            else (if (ar) "تم إيقاف الوضع الداكن للصفحات" else "Page dark mode disabled")
+                        })
+                        add(BrowserAction(BrowserGlyph.Campus, (if (ar) "بوابة الجامعة" else "Univ. Portal")) { openInCustomTab(BrowserSessionManager.UNIVERSITY_PORTAL_URL) })
                     }
-                    if (sessionManager.homepage() != null) {
-                        add((if (ar) "مسح الرئيسية" else "Clear Home") to { sessionManager.saveHome(null) })
+                    ActionSection(if (ar) "الصفحة والحماية" else "Page & protection", pageItems, dismiss = closeMenu)
+                    val libItems = buildList<BrowserAction> {
+                        add(BrowserAction(BrowserGlyph.Star, if (ar) "المفضلة" else "Bookmarks", count = bookmarks.size) { showBookmarksSheet = true })
+                        if (!activeTab.isPrivate) {
+                            add(BrowserAction(BrowserGlyph.History, if (ar) "السجل" else "History", count = uiState.history.size) { showHistorySheet = true })
+                            add(BrowserAction(BrowserGlyph.Watch, if (ar) "المشاهدة" else "Watch", count = uiState.watched.size) { showWatch = true })
+                        }
+                        add(BrowserAction(BrowserGlyph.Private, (if (ar) "تبويب خاص" else "Private Tab")) { sessionManager.newTab(isPrivate = true) })
+                        add(BrowserAction(BrowserGlyph.Duplicate, (if (ar) "تكرار التبويب" else "Duplicate Tab")) { sessionManager.duplicateActiveTab() })
+                        add(BrowserAction(BrowserGlyph.Expand, (if (ar) "ملء الشاشة" else "Full-Screen")) { sessionManager.setFullScreenReadingMode(true) })
+                        add(BrowserAction(BrowserGlyph.Search, "${if (ar) "البحث" else "Search"}: ${uiState.searchEngine.label}") { sessionManager.cycleSearchEngine() })
+                        add(BrowserAction(BrowserGlyph.Pulse, (if (ar) "تشخيص" else "Diagnostics")) { showDiagnosticsDialog = true })
                     }
-                    val deskLabel = (if (activeTab.desktopMode) "✓ " else "") + stringResource(R.string.browser_desktop)
-                    add(deskLabel to { sessionManager.toggleDesktopMode() })
-                    val darkLabel = (if (uiState.webDarkMode) "✓ " else "") + (if (ar) "الوضع الداكن للصفحات" else "Page Dark Mode")
-                    add(darkLabel to {
-                        val on = sessionManager.toggleWebDarkMode()
-                        noticeText = if (on) (if (ar) "تم تفعيل الوضع الداكن للصفحات" else "Page dark mode enabled")
-                        else (if (ar) "تم إيقاف الوضع الداكن للصفحات" else "Page dark mode disabled")
-                    })
-                }
-                pageItems.chunked(2).forEach { pair ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        pair.forEach { (label, action) ->
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = palette.surfaceContainer,
-                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable { showMoreMenu = false; action() },
-                            ) {
-                                Text(
-                                    label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                                )
+                    ActionSection(if (ar) "المكتبة والتبويبات" else "Library & tabs", libItems, dismiss = closeMenu)
+                    var customize by remember { mutableStateOf(false) }
+                    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).clip(RoundedCornerShape(18.dp))
+                        .clickable { customize = !customize }.padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        BrowserSymbol(BrowserGlyph.Levels, palette.primary, palette.onSurface, pressed = customize, enter = false)
+                        Text(if (ar) "تخصيص المتصفح" else "Customize browser", Modifier.weight(1f))
+                        Text(if (customize) "−" else "+", style = MaterialTheme.typography.titleLarge)
+                    }
+                    if (customize) {
+                        @Composable fun displayOption(label: String, key: String, checked: Boolean, change: (Boolean) -> Unit) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Switch(checked = checked, onCheckedChange = {
+                                    change(it)
+                                    homePrefs.edit().putBoolean(key, it).apply()
+                                })
                             }
                         }
-                        if (pair.size == 1) Spacer(Modifier.weight(1f))
-                    }
-                }
+                        displayOption(if (ar) "آخر المواقع في البداية" else "Recent sites on home", "homeRecent34", showRecent) { showRecent = it }
+                        displayOption(if (ar) "متابعة المشاهدة واقتراح الاستئناف" else "Continue watching and resume prompts", "resume36", showResume) { showResume = it }
+                        displayOption(if (ar) "زر الفيديو العائم" else "Floating video button", "mediaPill36", showMediaPill) { showMediaPill = it }
 
-                // Section 3 — Library & Tabs
-                Text(if (ar) "المكتبة والتبويبات" else "Library & Tabs", style = MaterialTheme.typography.labelMedium, color = palette.primary)
-                val libItems = buildList<Pair<String, () -> Unit>> {
-                    add("${if (ar) "المفضلة" else "Bookmarks"} (${bookmarks.size})" to { showBookmarksSheet = true })
-                    if (!activeTab.isPrivate) {
-                        add("${if (ar) "السجل" else "History"} (${uiState.history.size})" to { showHistorySheet = true })
-                        add("${if (ar) "المشاهدة" else "Watch"} (${uiState.watched.size})" to { showWatch = true })
-                    }
-                    add((if (ar) "تبويب خاص" else "Private Tab") to { sessionManager.newTab(isPrivate = true) })
-                    add((if (ar) "تكرار التبويب" else "Duplicate Tab") to { sessionManager.duplicateActiveTab() })
-                    add((if (ar) "ملء الشاشة" else "Full-Screen") to { sessionManager.setFullScreenReadingMode(true) })
-                    add("${if (ar) "البحث" else "Search"}: ${uiState.searchEngine.label}" to { sessionManager.cycleSearchEngine() })
-                    add((if (ar) "بوابة الجامعة" else "Univ. Portal") to { openInCustomTab(BrowserSessionManager.UNIVERSITY_PORTAL_URL) })
-                    add((if (ar) "تشخيص" else "Diagnostics") to { showDiagnosticsDialog = true })
-                }
-                libItems.chunked(2).forEach { pair ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        pair.forEach { (label, action) ->
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = palette.surfaceContainer,
-                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable { showMoreMenu = false; action() },
-                            ) {
-                                Text(
-                                    label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                                )
-                            }
-                        }
-                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }
@@ -1441,6 +1355,8 @@ fun BrowserRoute(
 @Composable
 private fun BrowserStartPage(
     recent: BrowserHistoryItem?,
+    pages: List<BrowserHistoryItem>,
+    forget: (String) -> Unit,
     ar: Boolean,
     bookmarks: List<Bookmark>,
     layer: Backdrop?,
@@ -1477,7 +1393,7 @@ private fun BrowserStartPage(
                 padding = 14.dp,
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    val label = if (ar) "متابعة من حيث توقفت" else "Continue where you left off"
+                    val label = if (ar) "متابعة المشاهدة" else "Continue watching"
                     Text(
                         if (recent.seconds > 0) "$label · ${clockText(recent.seconds)}" else label,
                         style = MaterialTheme.typography.labelSmall,
@@ -1489,6 +1405,26 @@ private fun BrowserStartPage(
                             progress = { (recent.seconds.toFloat() / recent.duration).coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(4.dp).clip(CircleShape),
                         )
+                    }
+                }
+            }
+        }
+        if (recent != null) item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (ar) "افتح الصفحة ثم اختر متابعة عند ظهور المشغّل" else "Open the page, then tap Resume when the player loads.",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                TextButton(onClick = { forget(recent.url) }) { Text(if (ar) "نسيان التقدّم" else "Forget progress") }
+            }
+        }
+        if (pages.isNotEmpty()) item {
+            GlassCard(source = layer, modifier = Modifier.fillMaxWidth(), padding = 12.dp) {
+                Text(if (ar) "آخر المواقع" else "Recent pages", style = MaterialTheme.typography.titleSmall, color = palette.primary)
+                pages.forEach { page ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onNavigate(page.url) },
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        GlassIcon(AdmIcon.Link, size = 18.dp, tint = palette.onSurfaceVariant)
+                        Text(page.title.ifBlank { page.url }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }

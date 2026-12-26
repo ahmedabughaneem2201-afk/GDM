@@ -39,6 +39,7 @@ import com.abdallahaler.admglass.design.*
 import com.abdallahaler.admglass.downloads.*
 import com.abdallahaler.admglass.engine.EngineId
 import com.abdallahaler.admglass.update.AppUpdater
+import com.abdallahaler.admglass.update.ReleaseWatch
 import com.abdallahaler.admglass.update.DeltaManifest
 import com.abdallahaler.admglass.update.DeltaPatcher
 import com.abdallahaler.admglass.update.UpdateCheckResult
@@ -99,6 +100,8 @@ fun SettingsHubScreen(
     dlPrefs: DownloadPrefs,
     coord: DownloadCoordinator,
     bottomOverlayClearanceDp: androidx.compose.ui.unit.Dp = 104.dp,
+    openUpdates: Boolean = false,
+    onUpdatesOpened: () -> Unit = {},
     onPickFolder: () -> Unit,
     onResetFolder: () -> Unit,
     onReplayIntro: () -> Unit = {},
@@ -107,6 +110,7 @@ fun SettingsHubScreen(
     var route by rememberSaveable { mutableStateOf(SettingsRoute.HOME) }
     var search by rememberSaveable { mutableStateOf("") }
 
+    LaunchedEffect(openUpdates) { if (openUpdates) { route = SettingsRoute.UPDATES; onUpdatesOpened() } }
     BackHandler(enabled = route != SettingsRoute.HOME) {
         route = SettingsRoute.HOME
     }
@@ -1214,7 +1218,9 @@ private fun UpdatesSettingsPage(layer: Backdrop?, ar: Boolean, ap: AppearancePre
     val verName = pkgInfo?.versionName ?: "0.11.0-alpha"
     val verCode = pkgInfo?.let { if (Build.VERSION.SDK_INT >= 28) it.longVersionCode else @Suppress("DEPRECATION") it.versionCode.toLong() } ?: 12L
 
-    var manifestId by remember { mutableStateOf("14_1ayVKEmtk41D6MytA6Un1sKLSUmofj") }
+    var manifestId by remember { mutableStateOf(ReleaseWatch.FEED) }
+    var advanced by remember { mutableStateOf(false) }
+    var scheduled by remember { mutableStateOf(ReleaseWatch.enabled(ctx)) }
     var checking by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
     var dlProgress by remember { mutableFloatStateOf(0f) }
@@ -1222,6 +1228,7 @@ private fun UpdatesSettingsPage(layer: Backdrop?, ar: Boolean, ap: AppearancePre
     var statusNote by remember { mutableStateOf<String?>(null) }
 
     var stagedPatch by remember { mutableStateOf<Pair<java.io.File, DeltaManifest>?>(null) }
+    var inspecting by remember { mutableStateOf(false) }
     var patching by remember { mutableStateOf(false) }
     var patchProgress by remember { mutableFloatStateOf(0f) }
     var deltaNote by remember { mutableStateOf<String?>(null) }
@@ -1229,12 +1236,30 @@ private fun UpdatesSettingsPage(layer: Backdrop?, ar: Boolean, ap: AppearancePre
     val deltaFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
-                deltaNote = if (ar) "جاري قراءة وفحص ملف الفرق (.adm8)..." else "Reading & inspecting .adm8 patch..."
+                inspecting = true
                 stagedPatch = null
-                DeltaPatcher.stageFromSafUri(ctx, uri).fold(
-                    onSuccess = { stagedPatch = it; deltaNote = null },
-                    onFailure = { deltaNote = it.message ?: "Invalid .adm8 file" },
-                )
+                deltaNote = null
+                try {
+                    val selected = DeltaPatcher.stageFromSafUri(ctx, uri).getOrThrow()
+                    val dm = selected.second
+                    deltaNote = when {
+                        dm.packageName != ctx.packageName || dm.schemaVersion != 1 ->
+                            if (ar) "ملف التحديث غير متوافق مع التطبيق." else "Incompatible update file."
+                        else -> DeltaPatcher.rejection(dm.baseVersionCode, dm.targetVersionCode, verCode, ar)
+                    }
+                    if (deltaNote == null) {
+                        val matches = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            DeltaPatcher.sha256File(java.io.File(ctx.applicationInfo.sourceDir)) == dm.baseApkSha256
+                        }
+                        if (!matches) deltaNote = if (ar) "نسخة التطبيق مختلفة. استخدم ملف APK الكامل دون حذف التطبيق."
+                            else "Different base APK. Install the full APK without uninstalling."
+                    }
+                    if (deltaNote == null) stagedPatch = selected else selected.first.delete()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    deltaNote = if (ar) "تعذّرت قراءة ملف التحديث. اختر ملف adm8 صالحاً." else "Choose a readable ADM8 file."
+                } finally { inspecting = false }
             }
         }
     }
@@ -1247,81 +1272,50 @@ private fun UpdatesSettingsPage(layer: Backdrop?, ar: Boolean, ap: AppearancePre
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("alpha", "beta", "stable").forEach { ch ->
                         FilterChip(
-                            selected = ap.updateChannel == ch,
-                            onClick = { scope.launch { ctx.appearanceStore.edit { it[AppearanceKeys.updateChannel] = ch } } },
+                            selected = ap.updateChannel == ch, enabled = !checking && !downloading,
+                            onClick = { checkResult = null; scope.launch { ctx.appearanceStore.edit { it[AppearanceKeys.updateChannel] = ch } } },
                             label = { Text(ch.uppercase()) },
                         )
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                GlassButton(
-                    layer,
-                    enabled = !patching,
-                    onClick = { deltaFilePicker.launch(arrayOf("*/*")) },
-                    modifier = Modifier.fillMaxWidth(),
-                    tint = palette.primaryContainer,
-                    contentColor = palette.onPrimaryContainer,
-                ) {
-                    GlassIcon(AdmIcon.Folder, size = 16.dp)
-                    Text(if (ar) "اختيار ملف تحديث تفاضلي (.adm8) من Drive أو الجهاز" else "Select Single Delta File (.adm8) from Drive", fontWeight = FontWeight.SemiBold)
-                }
-
-                stagedPatch?.let { (file, dm) ->
-                    val savedPct = if (dm.targetApkSize > 0) (dm.bytesSaved * 100.0 / dm.targetApkSize) else 0.0
-                    Spacer(Modifier.height(10.dp))
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Text("${dm.baseVersionName} → ${dm.targetVersionName} (${dm.buildId})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.primary)
-                    }
-                    Text(
-                        if (ar) "حجم الفرق: ${Formatters.bytes(dm.patchFileSize)} بدل ${Formatters.bytes(dm.targetApkSize)} (توفير ${Formatters.bytes(dm.bytesSaved)} · ${"%.1f".format(savedPct)}%)"
-                        else "Patch: ${Formatters.bytes(dm.patchFileSize)} vs ${Formatters.bytes(dm.targetApkSize)} (Saves ${Formatters.bytes(dm.bytesSaved)} · ${"%.1f".format(savedPct)}%)",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (ar && dm.notesAr.isNotBlank()) Text(dm.notesAr, style = MaterialTheme.typography.bodySmall, color = palette.onSurfaceVariant)
-                    if (patching) {
-                        Spacer(Modifier.height(6.dp))
-                        LinearProgressIndicator(progress = { patchProgress / 100f }, modifier = Modifier.fillMaxWidth())
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    GlassButton(
-                        layer,
-                        enabled = !patching,
-                        tint = palette.primaryContainer.copy(alpha = 0.92f),
-                        contentColor = palette.onPrimaryContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            scope.launch {
-                                patching = true; deltaNote = null
-                                DeltaPatcher.reconstructAndVerifyOnDevice(ctx, file) { patchProgress = it }.fold(
-                                    onSuccess = { (apk, _) -> patching = false; AppUpdater.launchInstaller(ctx, apk) },
-                                    onFailure = { patching = false; deltaNote = it.message ?: "Reconstruction failed" },
-                                )
-                            }
-                        },
-                    ) { Text(if (patching) (if (ar) "جاري إعادة البناء والتحقق..." else "Reconstructing...") else (if (ar) "إعادة بناء التحديث وتثبيته" else "Reconstruct & Install"), fontWeight = FontWeight.Bold) }
-                }
-                deltaNote?.let { Spacer(Modifier.height(6.dp)); Text(it, style = MaterialTheme.typography.bodySmall, color = palette.error) }
             }
         }
         item {
             GlassCard(layer, Modifier.fillMaxWidth(), selectiveBackdrop = true) {
-                Text(if (ar) "فحص التحديث عبر Manifest (Drive أو HTTPS / GitLab / GitHub)" else "Check Manifest (Drive or HTTPS / GitLab / GitHub)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(8.dp))
+                SettingsToggleRow(if (ar) "إشعار بالتحديثات كل 12 ساعة من المصدر الرسمي" else "Check official updates every 12 hours", scheduled, layer) { enabled ->
+                    if (ReleaseWatch.schedule(ctx, enabled)) scheduled = enabled
+                    else statusNote = if (ar) "تعذّرت جدولة الفحص" else "Could not schedule checks"
+                }
+                if (scheduled && ctx.getSystemService(android.app.NotificationManager::class.java)?.areNotificationsEnabled() != true)
+                    Text(if (ar) "فعّل إشعارات التطبيق لاستلام التنبيه" else "Enable app notifications to receive alerts")
+                TextButton(onClick = { advanced = !advanced }) {
+                    Text(if (manifestId == ReleaseWatch.FEED) (if (ar) "المصدر الرسمي · تغيير" else "Official feed · Change")
+                        else (if (ar) "مصدر يدوي · تعديل" else "Custom feed · Edit"))
+                }
+                if (advanced) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     OutlinedTextField(
-                        value = manifestId,
-                        onValueChange = { manifestId = it.trim() },
+                        value = manifestId, enabled = !checking && !downloading,
+                        onValueChange = { manifestId = it.trim(); checkResult = null },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         label = { Text(if (ar) "معرّف Drive أو رابط HTTPS لـ update-manifest.json" else "Drive File ID or HTTPS update-manifest.json URL") },
                         shape = RoundedCornerShape(14.dp),
                     )
                 }
+                    TextButton(enabled = !checking && !downloading, onClick = { manifestId = ReleaseWatch.FEED; advanced = false; checkResult = null }) {
+                        Text(if (ar) "استعادة المصدر الرسمي" else "Reset to official feed")
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
-                GlassButton(layer, enabled = !checking && manifestId.isNotBlank(), onClick = {
+                GlassButton(layer, enabled = !checking && !downloading && manifestId.isNotBlank(), onClick = {
                     scope.launch {
                         checking = true; statusNote = null
-                        checkResult = AppUpdater.check(ctx, manifestId)
+                        checkResult = null
+                        val result = AppUpdater.check(ctx, manifestId)
+                        checkResult = if (result is UpdateCheckResult.Available && !result.manifest.channel.equals(ap.updateChannel, true))
+                            UpdateCheckResult.Error(if (ar) "الإصدار المتاح على قناة أخرى" else "Available release belongs to another channel")
+                        else result
                         checking = false
                     }
                 }) { Text(stringResource(if (checking) R.string.checking_updates else R.string.check_updates)) }
@@ -1333,6 +1327,7 @@ private fun UpdatesSettingsPage(layer: Backdrop?, ar: Boolean, ap: AppearancePre
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Text("${r.manifest.versionName} (${r.manifest.buildId})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.primary)
                         }
+                        if (!ar && r.manifest.notesEn.isNotBlank()) Text(r.manifest.notesEn)
                         if (ar && r.manifest.notesAr.isNotBlank()) Text(r.manifest.notesAr, style = MaterialTheme.typography.bodySmall, color = palette.onSurfaceVariant)
                         if (downloading) {
                             Spacer(Modifier.height(6.dp))
@@ -1397,6 +1392,62 @@ private fun UpdatesSettingsPage(layer: Backdrop?, ar: Boolean, ap: AppearancePre
                     null -> {}
                 }
                 statusNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = palette.error) }
+            }
+        }
+        item {
+            GlassCard(layer, Modifier.fillMaxWidth()) {
+                Spacer(Modifier.height(10.dp))
+                GlassButton(
+                    layer,
+                    enabled = !patching && !inspecting,
+                    onClick = { deltaFilePicker.launch(arrayOf("*/*")) },
+                    modifier = Modifier.fillMaxWidth(),
+                    tint = palette.primaryContainer,
+                    contentColor = palette.onPrimaryContainer,
+                ) {
+                    GlassIcon(AdmIcon.Folder, size = 16.dp)
+                    Text(if (ar) "اختيار ملف تحديث تفاضلي (.adm8) من Drive أو الجهاز" else "Select Single Delta File (.adm8) from Drive", fontWeight = FontWeight.SemiBold)
+                }
+
+                if (inspecting) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(if (ar) "جارٍ فحص التوافق…" else "Checking compatibility…")
+                }
+                stagedPatch?.let { (file, dm) ->
+                    val savedPct = if (dm.targetApkSize > 0) (dm.bytesSaved * 100.0 / dm.targetApkSize) else 0.0
+                    Spacer(Modifier.height(10.dp))
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text("${dm.baseVersionName} → ${dm.targetVersionName} (${dm.buildId})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = palette.primary)
+                    }
+                    Text(
+                        if (ar) "حجم الفرق: ${Formatters.bytes(dm.patchFileSize)} بدل ${Formatters.bytes(dm.targetApkSize)} (توفير ${Formatters.bytes(dm.bytesSaved)} · ${"%.1f".format(savedPct)}%)"
+                        else "Patch: ${Formatters.bytes(dm.patchFileSize)} vs ${Formatters.bytes(dm.targetApkSize)} (Saves ${Formatters.bytes(dm.bytesSaved)} · ${"%.1f".format(savedPct)}%)",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (ar && dm.notesAr.isNotBlank()) Text(dm.notesAr, style = MaterialTheme.typography.bodySmall, color = palette.onSurfaceVariant)
+                    if (patching) {
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(progress = { patchProgress / 100f }, modifier = Modifier.fillMaxWidth())
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    GlassButton(
+                        layer,
+                        enabled = !patching && !inspecting,
+                        tint = palette.primaryContainer.copy(alpha = 0.92f),
+                        contentColor = palette.onPrimaryContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            scope.launch {
+                                patching = true; deltaNote = null
+                                DeltaPatcher.reconstructAndVerifyOnDevice(ctx, file) { patchProgress = it }.fold(
+                                    onSuccess = { (apk, _) -> patching = false; AppUpdater.launchInstaller(ctx, apk) },
+                                    onFailure = { patching = false; deltaNote = it.message ?: "Reconstruction failed" },
+                                )
+                            }
+                        },
+                    ) { Text(if (patching) (if (ar) "جاري إعادة البناء والتحقق..." else "Reconstructing...") else (if (ar) "إعادة بناء التحديث وتثبيته" else "Reconstruct & Install"), fontWeight = FontWeight.Bold) }
+                }
+                deltaNote?.let { Spacer(Modifier.height(6.dp)); Text(it, style = MaterialTheme.typography.bodySmall, color = palette.error) }
             }
         }
     }
@@ -1837,4 +1888,3 @@ private fun StatsAnalyticsPage(layer: Backdrop?, ar: Boolean, coord: DownloadCoo
         }
     }
 }
-

@@ -93,6 +93,139 @@ class OkHttpDirectEngineTest {
     }
 
     @Test
+    fun singleConnectionSeekRequeuesOldRangeAndFinishesExactly() {
+        val payload = makePayload(5 * 1024 * 1024)
+        val file = AtomicReference<String>()
+        val requests = CopyOnWriteArrayList<String>()
+        val (server, base) = startServer { ex ->
+            val header = ex.requestHeaders.getFirst("Range")
+            if (header != null && header != "bytes=0-1") {
+                requests.add(header)
+                if (requests.size == 1) OkHttpDirectEngine.previewRanges(file.get())?.available(4_194_304)
+            }
+            serveRange(ex, payload, "\"stable\"")
+        }
+        val dir = Files.createTempDirectory("adm_seek").toFile()
+        try {
+            val done = CountDownLatch(1)
+            val engine = OkHttpDirectEngine()
+            engine.setListener {
+                if (it is EngineEvent.Started) file.set(it.file)
+                if (it is EngineEvent.Finished || it is EngineEvent.Failed) done.countDown()
+            }
+            engine.start(307L, "$base/video.mp4", dir.path, Tune(connections = 1))
+            assertTrue(done.await(15, TimeUnit.SECONDS))
+            assertEquals("bytes=4194304-5242879", requests[1])
+            assertEquals(sha256(payload), sha256(File(file.get())))
+        } finally {
+            server.stop(0)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun fastWorkerTakesAnotherRangeWhileFirstIsBusy() {
+        val payload = makePayload(9 * 1024 * 1024 + 17)
+        val ranges = CopyOnWriteArrayList<String>()
+        val third = CountDownLatch(1)
+        val overlapped = AtomicInteger()
+        val (server, base) = startServer { ex ->
+            val range = ex.requestHeaders.getFirst("Range")
+            if (range != null && range != "bytes=0-1") {
+                ranges.add(range)
+                if (ranges.size >= 3) third.countDown()
+                if (range.startsWith("bytes=0-") && third.await(4, TimeUnit.SECONDS)) overlapped.incrementAndGet()
+            }
+            serveRange(ex, payload, "\"stable\"")
+        }
+        val dir = Files.createTempDirectory("adm_pool").toFile()
+        try {
+            val done = CountDownLatch(1)
+            val result = AtomicReference<EngineEvent>()
+            val engine = OkHttpDirectEngine()
+            engine.setListener {
+                if (it is EngineEvent.Finished || it is EngineEvent.Failed) {
+                    result.set(it)
+                    done.countDown()
+                }
+            }
+            engine.start(301L, "$base/data", dir.path, Tune(connections = 2))
+            assertTrue(done.await(15, TimeUnit.SECONDS))
+            assertEquals(4, ranges.distinct().size)
+            assertEquals(1, overlapped.get())
+            assertEquals(sha256(payload), sha256(File((result.get() as EngineEvent.Finished).file)))
+        } finally {
+            server.stop(0)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cappedRunDoesNotBlockAnotherFileOrDelayPause() {
+        val payload = makePayload(512 * 1024)
+        val (server, base) = startServer { ex -> serveRange(ex, payload, "\"stable\"") }
+        val dir = Files.createTempDirectory("adm_gate").toFile()
+        try {
+            val engine = OkHttpDirectEngine()
+            val started = CountDownLatch(1)
+            val free = CountDownLatch(1)
+            val paused = CountDownLatch(1)
+            engine.setListener { ev ->
+                if (ev.run == 401L && ev is EngineEvent.Started) started.countDown()
+                if (ev.run == 402L && ev is EngineEvent.Finished) free.countDown()
+                if (ev.run == 401L && ev is EngineEvent.Paused) paused.countDown()
+            }
+            engine.start(401L, "$base/slow", dir.path, Tune(name = "slow.bin", directLimitBps = 1024))
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            engine.start(402L, "$base/free", dir.path, Tune(name = "free.bin"))
+            assertTrue(free.await(5, TimeUnit.SECONDS))
+            assertTrue(engine.isRunning(401L))
+            engine.pause(401L)
+            assertTrue(paused.await(2, TimeUnit.SECONDS))
+        } finally {
+            server.stop(0)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun watchModeFetchesIndexAlongsideStartAndPreservesBytes() {
+        val payload = makePayload(12 * 1024 * 1024)
+        val first = CountDownLatch(2)
+        val starts = CopyOnWriteArrayList<Long>()
+        val (server, base) = startServer { ex ->
+            val range = ex.requestHeaders.getFirst("Range")
+            if (range != null && range != "bytes=0-1") {
+                starts.add(range.substringAfter("bytes=").substringBefore("-").toLong())
+                first.countDown()
+                first.await(3, TimeUnit.SECONDS)
+            }
+            serveRange(ex, payload, "\"v1\"")
+        }
+        val dir = Files.createTempDirectory("adm_watch").toFile()
+        try {
+            val done = CountDownLatch(1)
+            val result = AtomicReference<EngineEvent>()
+            val engine = OkHttpDirectEngine()
+            engine.setListener {
+                if (it is EngineEvent.Finished || it is EngineEvent.Failed) {
+                    result.set(it)
+                    done.countDown()
+                }
+            }
+            engine.start(500, "$base/test.mp4", dir.path, Tune(name = "test.mp4", connections = 2))
+            assertTrue(done.await(20, TimeUnit.SECONDS))
+            assertEquals(setOf(0L, 10L * 1024 * 1024), starts.take(2).toSet())
+            val path = (result.get() as EngineEvent.Finished).file
+            assertEquals(sha256(payload), sha256(File(path)))
+            assertNull(OkHttpDirectEngine.previewRanges(path))
+        } finally {
+            server.stop(0)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun http01_range206_and_200Fallback_and_416() {
         val payload = makePayload(3 * 1024 * 1024 + 12345)
         val expected = sha256(payload)
@@ -167,7 +300,7 @@ class OkHttpDirectEngineTest {
     fun http02_pauseAndResumeExactSha256() {
         val payload = makePayload(4 * 1024 * 1024 + 321)
         val expected = sha256(payload)
-        val (server, base) = startServer { ex -> serveRange(ex, payload, "\"etag-resume\"", delayPerChunkMs = 10L) }
+        val (server, base) = startServer { ex -> serveRange(ex, payload, "\"etag-resume\"", delayPerChunkMs = 65L) }
         try {
             val dir = Files.createTempDirectory("adm_http02_").toFile()
             val engine = OkHttpDirectEngine()
@@ -190,6 +323,13 @@ class OkHttpDirectEngineTest {
             val stateFile = stateRef.get()
             assertNotNull("Expected checkpoint state file on pause", stateFile)
             assertTrue(File(stateFile).isFile)
+            val partial = File(stateFile.removeSuffix(OkHttpDirectEngine.STATE_SUFFIX))
+            val snapshot = requireNotNull(OkHttpDirectEngine.pausedPreview(partial))
+            assertFalse(snapshot.active)
+            assertEquals(payload.size.toLong(), snapshot.coverage().total)
+            assertTrue(snapshot.coverage().written.isNotEmpty())
+            assertTrue(snapshot.coverage().written.sumOf { it.last - it.first + 1 } < payload.size)
+            assertNull(OkHttpDirectEngine.pausedPreview(File(dir, "other.bin")))
 
             val done = CountDownLatch(1)
             val finalFile = AtomicReference<String>()

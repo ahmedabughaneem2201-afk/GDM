@@ -6,6 +6,17 @@ import org.junit.Test
 
 class AppUpdaterDeltaTest {
 
+    @Test fun smallestExactPatchWinsEvenAfterGenericOrWrongTarget() {
+        val obj = org.json.JSONObject(sampleManifestJson())
+        val list = obj.getJSONArray("deltaArtifacts")
+        val original = list.getJSONObject(0).toString()
+        list.put(org.json.JSONObject(original).put("sizeBytes", 100).put("baseApkSha256", ""))
+        list.put(org.json.JSONObject(original).put("sizeBytes", 200).put("targetVersionCode", 13))
+        list.put(org.json.JSONObject(original).put("sizeBytes", 300))
+        val result = AppUpdater.parseManifest(obj.toString(), obj.getString("appId"), 11, dummyShaA)
+        assertEquals(300L, (result as UpdateCheckResult.Available).matchedDelta?.sizeBytes)
+    }
+
     private val dummyShaA = "a".repeat(64)
     private val dummyShaB = "b".repeat(64)
     private val dummyShaTarget = "c".repeat(64)

@@ -32,6 +32,7 @@ class DownloadRecoveryManager(private val inspector: LinkInspector) {
         expectedEtag: String?,
         expectedLastModified: String?,
         partialFile: File?,
+        writtenPrefix: Long? = null,
     ): RecoveryCheckResult {
         val res = inspector.inspect(newUrl, confirmRange206 = true)
         if (res.status != PreflightStatus.READY) {
@@ -75,7 +76,7 @@ class DownloadRecoveryManager(private val inspector: LinkInspector) {
             expectedEtag.endsWith('"') && expectedEtag == res.etag
         if (partialFile != null) {
             if (!partialFile.isFile || partialFile.length() > expectedTotalBytes) return uncertain()
-            val count = minOf(4096L, partialFile.length()).toInt()
+            val count = minOf(4096L, partialFile.length(), writtenPrefix ?: Long.MAX_VALUE).coerceAtLeast(0L).toInt()
             if (count < 64) return uncertain()
             val local = ByteArray(count)
             try {

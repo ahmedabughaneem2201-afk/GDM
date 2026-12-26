@@ -26,6 +26,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -79,6 +80,8 @@ import kotlin.math.roundToInt
 
 
 private enum class TaskSort(val labelAr: String, val labelEn: String) {
+    RUNNING("الجاري أولاً", "Running first"),
+    DATE("حسب اليوم", "By day"),
     NEWEST("الأحدث", "Newest"),
     NAME("الاسم", "Name"),
     SIZE("الحجم", "Size"),
@@ -231,9 +234,10 @@ class MainActivity : ComponentActivity() {
             val browserUi by sessions.state.collectAsState()
             val scope = rememberCoroutineScope()
 
-            var tab by rememberSaveable { mutableIntStateOf(0) }
+            var fromUpdate by rememberSaveable { mutableStateOf(intent.action == com.abdallahaler.admglass.update.ReleaseWatch.OPEN) }
+            var tab by rememberSaveable { mutableIntStateOf(if (fromUpdate) 3 else 0) }
             var filter by rememberSaveable { mutableStateOf(Filter.ALL) }
-            var sort by rememberSaveable { mutableStateOf(TaskSort.NEWEST) }
+            var sort by rememberSaveable { mutableStateOf(TaskSort.RUNNING) }
             var quickUrl by rememberSaveable { mutableStateOf("") }
             var sheetUrl by rememberSaveable { mutableStateOf<String?>(shared?.takeUnless { PlaylistExtractor.isPlaylistUrl(it) }) }
             var playlistUrl by rememberSaveable { mutableStateOf<String?>(shared?.takeIf { PlaylistExtractor.isPlaylistUrl(it) }) }
@@ -248,7 +252,7 @@ class MainActivity : ComponentActivity() {
             // Measure ONLY the bottom bar (+ mini-pill if shown) excluding navigationBarsPadding & expanding FAB!
             var measuredBarColumnPx by remember { mutableIntStateOf(0) }
             val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
-            val hideBottomOverlayForBrowser = tab == 1 && (browserUi.fullScreenReadingMode || browserUi.hasFullscreenVideo)
+            val hideBottomOverlayForBrowser = tab == 1 && (browserUi.fullScreenReadingMode || browserUi.hasFullscreenVideo || (browserUi.chromeHidden && !browserUi.activeTab.isStartPage && !browserUi.activeTab.rendererCrashed))
             val dynamicBottomInsetDp = if (imeVisible || hideBottomOverlayForBrowser) {
                 0.dp
             } else {
@@ -611,6 +615,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                         3 -> SettingsHubScreen(
+                                            openUpdates = fromUpdate, onUpdatesOpened = { fromUpdate = false },
                                             layer = layer,
                                             appearance = ap,
                                             dlPrefs = dlPrefs,
@@ -988,7 +993,7 @@ private fun DownloadsTab(
     var tools by rememberSaveable{mutableStateOf(false)}
     var showDisplayTools by remember { mutableStateOf(false) }
     var searching by rememberSaveable{mutableStateOf(false)}
-    var expandedStats by remember{mutableStateOf(cardPrefs.getBoolean("stats27",false))}
+    var expandedStats by remember{mutableStateOf(cardPrefs.getBoolean("stats27",true))}
     var pins by remember{mutableStateOf(cardPrefs.getStringSet("pins27",emptySet()).orEmpty().toSet())}
     val layouts=if(ar) listOf("تفصيلي","مضغوط","شبكة","مجلدات") else listOf("Detailed","Compact","Grid","Folders")
     var groupedViewMode by remember {
@@ -1080,6 +1085,12 @@ private fun DownloadsTab(
                             label = { Text(if (ar) s.labelAr else s.labelEn) },
                         )
                     }
+                }
+                var watchMode by remember { mutableStateOf(coord.watchMode()) }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (ar) "وضع المشاهدة للفيديو المباشر الجديد (تلقائي)" else "Watch mode for new direct videos (Auto)",
+                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = watchMode, onCheckedChange = { watchMode = it; coord.setWatchMode(it) })
                 }
                 Text(if (ar) "تحديد السرعة السريع" else "Quick Speed Cap", style = MaterialTheme.typography.labelMedium, color = palette.primary)
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1240,9 +1251,16 @@ private fun DownloadsTab(
     val repairableCount = remember(tasks) { coord.countRepairableTasks(tasks) }
     val tasksById = remember(tasks) { tasks.associateBy { it.id } }
 
-    val filtered = remember(matching, filter, sort, pins) {
-        val base = matching.filter { filter.matches(it.state) }
+    var foldDone by remember { mutableStateOf(cardPrefs.getBoolean("foldDone", false)) }
+    val hideDone = foldDone && filter == Filter.ALL && terms.isEmpty()
+    val filtered = remember(matching, filter, sort, pins, hideDone) {
+        val base = matching.filter { filter.matches(it.state) && !(hideDone && it.state == State.COMPLETED) }
         when (sort) {
+            TaskSort.RUNNING -> return@remember base.sortedWith(
+                compareBy<Task> { it.state.queueRank() }
+                    .thenByDescending { it.id.toString() in pins }
+                    .thenByDescending { it.id })
+            TaskSort.DATE -> return@remember base.sortedByDescending { it.created }
             TaskSort.NEWEST -> base.sortedByDescending { it.id }
             TaskSort.NAME -> base.sortedBy { it.name.lowercase() }
             TaskSort.SIZE -> base.sortedByDescending { it.total ?: it.bytes }
@@ -1250,8 +1268,9 @@ private fun DownloadsTab(
         }.sortedByDescending{it.id.toString() in pins}
     }
 
-    val groupedQueue = remember(filtered) {
-        val records = filtered.map { t ->
+    val splitRunning = sort == TaskSort.RUNNING && layout < 2 && groupedViewMode && selectedIds.isEmpty()
+    val groupedQueue = remember(filtered, splitRunning) {
+        val records = filtered.filterNot { splitRunning && it.state.queueRank() < 2 }.map { t ->
             com.abdallahaler.admglass.engine.batch.QueueTaskRecord(
                 id = t.id,
                 name = t.name,
@@ -1275,8 +1294,8 @@ private fun DownloadsTab(
         com.abdallahaler.admglass.engine.batch.QueueSeriesGrouper.group(records).singleEpisodesAsFiles()
     }
 
-    val allTasksGrouped = remember(tasks, openSeriesGroupKey, groupedQueue) {
-        if (openSeriesGroupKey == null || (filter == Filter.ALL && terms.isEmpty())) return@remember groupedQueue
+    val allTasksGrouped = remember(tasks, openSeriesGroupKey, groupedQueue, splitRunning, hideDone) {
+        if (openSeriesGroupKey == null || (!splitRunning && !hideDone && filter == Filter.ALL && terms.isEmpty())) return@remember groupedQueue
         val records = tasks.map { t ->
             com.abdallahaler.admglass.engine.batch.QueueTaskRecord(
                 id = t.id,
@@ -1351,13 +1370,106 @@ private fun DownloadsTab(
         }
     }
 
+    fun androidx.compose.foundation.lazy.LazyListScope.taskRows(entries: List<Task>) {
+        itemsIndexed(entries.filterNot { pendingDeletes.containsKey(it.id) }, key = { _, it -> it.id }) { index, task ->
+            val isSelected = task.id in selectedIds
+            val swipeState = rememberSwipeToDismissBoxState()
+            SwipeToDismissBox(
+                state = swipeState,
+                enableDismissFromStartToEnd = selectedIds.isEmpty(),
+                enableDismissFromEndToStart = selectedIds.isEmpty(),
+                onDismiss = { value ->
+                    if (selectedIds.isEmpty()) {
+                        when (value) {
+                            SwipeToDismissBoxValue.StartToEnd -> {
+                                when (task.state) {
+                                    State.DOWNLOADING -> onPause(task.id)
+                                    State.PAUSED, State.QUEUED, State.FAILED, State.WAITING_NETWORK -> onResume(task.id)
+                                    else -> onDetails(task)
+                                }
+                                scope.launch { swipeState.reset() }
+                            }
+                            SwipeToDismissBoxValue.EndToStart -> {
+                                scheduleSoftDelete(task)
+                                scope.launch { swipeState.reset() }
+                            }
+                            SwipeToDismissBoxValue.Settled -> {}
+                        }
+                    } else {
+                        scope.launch { swipeState.reset() }
+                    }
+                },
+                backgroundContent = {
+                    val dir = swipeState.dismissDirection
+                    val bgColor = when (dir) {
+                        SwipeToDismissBoxValue.StartToEnd -> palette.primaryContainer
+                        SwipeToDismissBoxValue.EndToStart -> palette.errorContainer
+                        SwipeToDismissBoxValue.Settled -> androidx.compose.ui.graphics.Color.Transparent
+                    }
+                    val align = when (dir) {
+                        SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
+                        else -> Alignment.CenterStart
+                    }
+                    Box(
+                        Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)).background(bgColor).padding(horizontal = 20.dp),
+                        contentAlignment = align,
+                    ) {
+                        when (dir) {
+                            SwipeToDismissBoxValue.StartToEnd -> GlassIcon(
+                                icon = if (task.state == State.DOWNLOADING) AdmIcon.Pause else AdmIcon.ResumeDownload,
+                                size = 22.dp,
+                                tint = palette.onPrimaryContainer,
+                            )
+                            SwipeToDismissBoxValue.EndToStart -> GlassIcon(
+                                icon = AdmIcon.Trash,
+                                size = 22.dp,
+                                tint = palette.onErrorContainer,
+                            )
+                            SwipeToDismissBoxValue.Settled -> {}
+                        }
+                    }
+                },
+            ) {
+            Column(Modifier.staggeredGlassEnter(index)) {
+                if(task.id.toString() in pins) Text(if(ar)"★ مثبت" else "★ Pinned",style=MaterialTheme.typography.labelSmall,color=palette.primary)
+                TaskCard(
+                    coord = coord,
+                    layer = layer,
+                    task = task,
+                    live = metrics[task.id],
+                    compact = layout==1 || compact || mask and 1!=0, mask=mask,
+                    isSelected = isSelected,
+                    inSelectionMode = selectedIds.isNotEmpty(),
+                    onToggleSelect = {
+                        selectedIds = if (isSelected) selectedIds - task.id else selectedIds + task.id
+                    },
+                    onLongPress = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        selectedIds = selectedIds + task.id
+                    },
+                    onPause = onPause,
+                    onResume = onResume,
+                    onOpenFile = onOpenFile,
+                    onCancel = onCancel,
+                    onDeleteRecordOnly = onDeleteRecordOnly,
+                    onRelink = onRelink,
+                    onDetails = onDetails,
+                    onRepair = { repairSingleTask(task) },
+                    onCopyUrl = { copyUrls(listOf(task)) },
+                    onShareUrl = { shareUrls(listOf(task)) },
+                )
+            }
+            }
+        }
+    }
+
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = 16.dp,
             end = 16.dp,
             top = 12.dp,
-            bottom = bottomOverlayClearanceDp + 36.dp,
+            bottom = bottomOverlayClearanceDp + 52.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
     ) {
@@ -1662,12 +1774,15 @@ private fun DownloadsTab(
         }
 
         // Live stats Glass Card (Speed + Active + Completed)
-        if(expandedStats) item {
+        if (expandedStats) item(key = "transfer-stats") {
+            val downloading = tasks.filter { it.state == State.DOWNLOADING }
+            val remaining = downloading.sumOf { ((it.total ?: 0L) - it.bytes).coerceAtLeast(0L) }
+            val unknown = downloading.count { (it.total ?: 0L) <= 0L }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GlassCard(layer, Modifier.weight(1.2f), shape = RoundedCornerShape(22.dp), padding = 14.dp) {
                     Text(stringResource(R.string.stat_speed), style = MaterialTheme.typography.labelSmall, color = palette.onSurfaceVariant)
                     Spacer(Modifier.height(4.dp))
-                    SpeedReadout(totalSpeed)
+                    SpeedReadout(totalSpeed, downloading.isNotEmpty(), ar)
                 }
                 GlassCard(layer, Modifier.weight(1f), shape = RoundedCornerShape(22.dp), padding = 14.dp) {
                     Text(stringResource(R.string.stat_active), style = MaterialTheme.typography.labelSmall, color = palette.onSurfaceVariant)
@@ -1678,6 +1793,22 @@ private fun DownloadsTab(
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.onSurfaceVariant,
                     )
+                    if (downloading.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(if (ar) "المتبقي للتنزيلات الجارية" else "Remaining in progress",
+                            style = MaterialTheme.typography.labelSmall, color = palette.onSurfaceVariant)
+                        if (remaining > 0 || unknown == 0) {
+                            Text(Formatters.bytes(remaining), style = MaterialTheme.typography.titleMedium)
+                        }
+                        if (unknown > 0) {
+                            Text(if (ar) "حجم غير معروف لـ $unknown" else "$unknown unknown sizes",
+                                style = MaterialTheme.typography.labelSmall)
+                        } else if (totalSpeed >= 1 && remaining > 0) {
+                            val estimate = Formatters.eta(kotlin.math.ceil(remaining / totalSpeed).toLong())
+                            Text(if (ar) "حوالي $estimate" else "About $estimate",
+                                style = MaterialTheme.typography.labelMedium, color = palette.primary)
+                        }
+                    }
                 }
             }
         }
@@ -1718,8 +1849,19 @@ private fun DownloadsTab(
             }
         }
 
+        if (filter == Filter.ALL && terms.isEmpty() && doneCount > 0) item(key = "fold-done") {
+            TextButton(onClick = {
+                foldDone = !foldDone
+                cardPrefs.edit().putBoolean("foldDone", foldDone).apply()
+            }) {
+                Text(if (ar) (if (hideDone) "إظهار المكتمل ($doneCount)" else "طيّ المكتمل ($doneCount)")
+                    else if (hideDone) "Show completed ($doneCount)" else "Hide completed ($doneCount)")
+            }
+        }
+        if (splitRunning) taskRows(filtered.filter { it.state.queueRank() < 2 })
+
         // Interactive Tappable Series Cards (ONLY in Grouped View — episodes are NOT duplicated below!)
-        if (layout<2 && groupedViewMode && selectedIds.isEmpty() && groupedQueue.seriesGroups.isNotEmpty()) {
+        if (sort != TaskSort.DATE && layout<2 && groupedViewMode && selectedIds.isEmpty() && groupedQueue.seriesGroups.isNotEmpty()) {
             items(groupedQueue.seriesGroups, key = { "series_card_${it.groupKey}" }) { group ->
                 GlassCard(
                     source = layer,
@@ -1823,7 +1965,7 @@ private fun DownloadsTab(
             }
         }
 
-        if (filtered.isEmpty()) {
+        if (filtered.isEmpty() && !(hideDone && doneCount > 0)) {
             item {
                 GlassCard(layer, Modifier.fillMaxWidth().padding(top = 6.dp).staggeredGlassEnter(0)) {
                     Column(
@@ -1846,7 +1988,28 @@ private fun DownloadsTab(
             }
         }
 
-        if(layout>=2 && selectedIds.isEmpty()){
+        if (sort == TaskSort.DATE) {
+            val today = java.time.LocalDate.now()
+            val zone = java.time.ZoneId.systemDefault()
+            filtered.groupBy { task ->
+                if (task.created <= 0L) 4 else {
+                    val day = java.time.Instant.ofEpochMilli(task.created).atZone(zone).toLocalDate()
+                    when (java.time.temporal.ChronoUnit.DAYS.between(day, today)) {
+                        0L -> 0
+                        1L -> 1
+                        in 2L..6L -> 2
+                        else -> 3
+                    }
+                }
+            }.forEach { (bucket, entries) ->
+                item(key = "day:$bucket") {
+                    val names = if (ar) listOf("اليوم", "أمس", "باقي آخر ٧ أيام", "أقدم", "بدون تاريخ")
+                        else listOf("Today", "Yesterday", "Earlier in the last 7 days", "Older", "Unknown date")
+                    Text(names[bucket] + " · " + entries.size, color = palette.primary, style = MaterialTheme.typography.titleSmall)
+                }
+                taskRows(entries)
+            }
+        } else if(layout>=2 && selectedIds.isEmpty()){
             val groups=if(layout==3) filtered.groupBy{it.relativeSubPath.orEmpty()} else mapOf("" to filtered)
             groups.forEach{(folder,group)->
                 if(layout==3) item(key="folder:$folder"){
@@ -1863,6 +2026,7 @@ private fun DownloadsTab(
                                     val pct=task.total?.takeIf{it>0}?.let{(task.bytes.toDouble()/it).coerceIn(0.0,1.0).toFloat()}
                                     if(pct!=null) LinearProgressIndicator(progress={pct},modifier=Modifier.fillMaxWidth())
                                     Text(taskStateLabel(task.state,false,ar)+" · "+(pct?.let{"${(100*it).toInt()}%"}?:Formatters.bytes(task.bytes)),style=MaterialTheme.typography.labelSmall,color=palette.primary)
+                                    if (selectedIds.isEmpty() && task.previewCandidate()) WatchButton(task, ar)
                                     metrics[task.id]?.let{Text(Formatters.speed(it.bytesPerSecond),style=MaterialTheme.typography.labelSmall)}
                                 }
                             }
@@ -1871,96 +2035,7 @@ private fun DownloadsTab(
                     }
                 }
             }
-        } else itemsIndexed(visibleStandaloneTasks.filterNot { pendingDeletes.containsKey(it.id) }, key = { _, it -> it.id }) { index, task ->
-            val isSelected = task.id in selectedIds
-            val swipeState = rememberSwipeToDismissBoxState()
-            SwipeToDismissBox(
-                state = swipeState,
-                enableDismissFromStartToEnd = selectedIds.isEmpty(),
-                enableDismissFromEndToStart = selectedIds.isEmpty(),
-                onDismiss = { value ->
-                    if (selectedIds.isEmpty()) {
-                        when (value) {
-                            SwipeToDismissBoxValue.StartToEnd -> {
-                                when (task.state) {
-                                    State.DOWNLOADING -> onPause(task.id)
-                                    State.PAUSED, State.QUEUED, State.FAILED, State.WAITING_NETWORK -> onResume(task.id)
-                                    else -> onDetails(task)
-                                }
-                                scope.launch { swipeState.reset() }
-                            }
-                            SwipeToDismissBoxValue.EndToStart -> {
-                                scheduleSoftDelete(task)
-                                scope.launch { swipeState.reset() }
-                            }
-                            SwipeToDismissBoxValue.Settled -> {}
-                        }
-                    } else {
-                        scope.launch { swipeState.reset() }
-                    }
-                },
-                backgroundContent = {
-                    val dir = swipeState.dismissDirection
-                    val bgColor = when (dir) {
-                        SwipeToDismissBoxValue.StartToEnd -> palette.primaryContainer
-                        SwipeToDismissBoxValue.EndToStart -> palette.errorContainer
-                        SwipeToDismissBoxValue.Settled -> androidx.compose.ui.graphics.Color.Transparent
-                    }
-                    val align = when (dir) {
-                        SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
-                        else -> Alignment.CenterStart
-                    }
-                    Box(
-                        Modifier.fillMaxSize().clip(RoundedCornerShape(22.dp)).background(bgColor).padding(horizontal = 20.dp),
-                        contentAlignment = align,
-                    ) {
-                        when (dir) {
-                            SwipeToDismissBoxValue.StartToEnd -> GlassIcon(
-                                icon = if (task.state == State.DOWNLOADING) AdmIcon.Pause else AdmIcon.ResumeDownload,
-                                size = 22.dp,
-                                tint = palette.onPrimaryContainer,
-                            )
-                            SwipeToDismissBoxValue.EndToStart -> GlassIcon(
-                                icon = AdmIcon.Trash,
-                                size = 22.dp,
-                                tint = palette.onErrorContainer,
-                            )
-                            SwipeToDismissBoxValue.Settled -> {}
-                        }
-                    }
-                },
-            ) {
-            Column(Modifier.staggeredGlassEnter(index)) {
-                if(task.id.toString() in pins) Text(if(ar)"★ مثبت" else "★ Pinned",style=MaterialTheme.typography.labelSmall,color=palette.primary)
-                TaskCard(
-                    coord = coord,
-                    layer = layer,
-                    task = task,
-                    live = metrics[task.id],
-                    compact = layout==1 || compact || mask and 1!=0, mask=mask,
-                    isSelected = isSelected,
-                    inSelectionMode = selectedIds.isNotEmpty(),
-                    onToggleSelect = {
-                        selectedIds = if (isSelected) selectedIds - task.id else selectedIds + task.id
-                    },
-                    onLongPress = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        selectedIds = selectedIds + task.id
-                    },
-                    onPause = onPause,
-                    onResume = onResume,
-                    onOpenFile = onOpenFile,
-                    onCancel = onCancel,
-                    onDeleteRecordOnly = onDeleteRecordOnly,
-                    onRelink = onRelink,
-                    onDetails = onDetails,
-                    onRepair = { repairSingleTask(task) },
-                    onCopyUrl = { copyUrls(listOf(task)) },
-                    onShareUrl = { shareUrls(listOf(task)) },
-                )
-            }
-            }
-        }
+        } else taskRows(if (splitRunning) visibleStandaloneTasks.filter { it.state.queueRank() >= 2 } else visibleStandaloneTasks)
     }
 
     // Series Detail Modal Sheet (Seasons -> Episodes)
@@ -2098,6 +2173,32 @@ private fun TaskCard(
         ) {
             if (inSelectionMode) {
                 Checkbox(checked = isSelected, onCheckedChange = { onToggleSelect() })
+            } else if (task.state == State.QUEUED) {
+                var priority by remember(task.id, menuOpen, tune) { mutableIntStateOf(coord.priority(task.id)) }
+                var drag by remember(task.id) { mutableFloatStateOf(0f) }
+                val threshold = with(LocalDensity.current) { 24.dp.toPx() }
+                val level = (priority + when {
+                    drag < -threshold -> 1
+                    drag > threshold -> -1
+                    else -> 0
+                }).coerceIn(-1, 1)
+                val labels = if (ar) listOf("منخفضة", "عادية", "عالية") else listOf("Low", "Normal", "High")
+                Column(Modifier.size(52.dp).clip(CircleShape).background(palette.primaryContainer)
+                    .clickable { tune = true }
+                    .pointerInput(task.id, priority) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (kotlin.math.abs(drag) >= threshold) {
+                                    coord.bumpTaskPriority(task.id, if (drag < 0) 1 else -1)
+                                    priority = coord.priority(task.id)
+                                }
+                                drag = 0f
+                            }, onDragCancel = { drag = 0f }
+                        ) { change, amount -> change.consume(); drag += amount }
+                    }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    Text("↕", color = palette.onPrimaryContainer, style = MaterialTheme.typography.labelMedium)
+                    Text(labels[level + 1], color = palette.onPrimaryContainer, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
             } else if (com.abdallahaler.admglass.LocalThumbnails.current && !task.thumbnail.isNullOrBlank()) {
                 AsyncImage(
                     model = task.thumbnail,
@@ -2150,17 +2251,20 @@ private fun TaskCard(
                                     )
                                 )
                             }
-                            if (mask and 8==0 && live != null && live.bytesPerSecond > 0) {
-                                append(" · ").append(Formatters.speed(live.bytesPerSecond))
+                            val stats = buildList {
+                                if (mask and 8 == 0 && live != null && live.bytesPerSecond > 0)
+                                    add(Formatters.speed(live.bytesPerSecond))
+                                if (mask and 16 == 0) live?.etaSeconds?.let {
+                                    add((if (ar) "متبقي " else "ETA ") + Formatters.eta(it))
+                                }
+                                if (frac != null && (task.state == State.DOWNLOADING ||
+                                        (task.state == State.PAUSED && task.bytes > 0L))) add(Formatters.percent(frac))
                             }
-                            if(mask and 16==0) live?.etaSeconds?.let { append(" · ").append(Formatters.eta(it)) }
-                            if (frac != null && (task.state == State.DOWNLOADING || (task.state == State.PAUSED && task.bytes > 0L))) {
-                                append(" · ").append(Formatters.percent(frac))
-                            }
+                            if (stats.isNotEmpty()) append("\n").append(stats.joinToString(" · "))
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.onSurfaceVariant,
-                        maxLines = if (compact) 2 else 3,
+                        maxLines = if (task.state == State.DOWNLOADING) 4 else if (compact) 2 else 3,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
@@ -2222,6 +2326,10 @@ private fun TaskCard(
                     if(mask and 32!=0) primary()
                 }
             }
+        }
+
+        if (!inSelectionMode && task.previewCandidate()) {
+            WatchButton(task, ar)
         }
 
         // Honest progress bar: NEVER shows full/indeterminate bar when paused with unknown size or 0 bytes!

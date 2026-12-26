@@ -1,6 +1,8 @@
 package com.abdallahaler.admglass.player
 
 import android.content.Context
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -22,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -82,12 +85,13 @@ class MediaPlayerActivity : ComponentActivity() {
                 n.endsWith(".flac") || n.endsWith(".wav") || n.endsWith(".ogg")
         }
 
-        fun open(context: Context, uriString: String, title: String, internalOnly:Boolean=false) {
+        fun open(context: Context, uriString: String, title: String, internalOnly:Boolean=false, previewId:Long?=null) {
             if(!internalOnly) {
                 val external=runCatching{mpvIntent(context,uriString,title)}.getOrNull()
                 if(external!=null && runCatching{context.startActivity(external)}.isSuccess) return
             }
             val intent = Intent(context, MediaPlayerActivity::class.java).apply {
+                previewId?.let { putExtra("previewId", it) }
                 putExtra(EXTRA_URI, uriString)
                 putExtra(EXTRA_TITLE, title)
             }
@@ -101,6 +105,13 @@ class MediaPlayerActivity : ComponentActivity() {
     private var player: ExoPlayer? = null
     private var activeUriStr: String = ""
 
+    private var pip by mutableStateOf(false)
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pip = isInPictureInPictureMode
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -112,11 +123,27 @@ class MediaPlayerActivity : ComponentActivity() {
             finish()
             return
         }
-        activeUriStr = uriStr
+        val previewId = intent.getLongExtra("previewId", -1L)
+        val preview = previewId >= 0
+        activeUriStr = if (preview) "partial:$previewId:$title" else uriStr
         val prefs = getSharedPreferences(PREF_PLAYBACK, Context.MODE_PRIVATE)
-        val savedPosMs = prefs.getLong(posKey(uriStr), 0L).coerceAtLeast(0L)
+        val savedPosMs = prefs.getLong(posKey(activeUriStr), 0L).coerceAtLeast(0L)
 
-        val exo = ExoPlayer.Builder(this).setSeekBackIncrementMs(10000L).setSeekForwardIncrementMs(10000L).build().apply {
+        val builder = ExoPlayer.Builder(this)
+        val video = Uri.parse(uriStr)
+        val liveRanges = if (preview) com.abdallahaler.admglass.downloads.PartialVideo.ranges(video) else null
+        liveRanges?.let { ranges ->
+            val base = androidx.media3.datasource.DefaultDataSource.Factory(this)
+            val factory = androidx.media3.datasource.DataSource.Factory {
+                PreviewSource(base.createDataSource(), video, ranges)
+            }
+            builder.setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(factory))
+        }
+        var failed by mutableStateOf(false)
+        val exo = builder.setSeekBackIncrementMs(10000L).setSeekForwardIncrementMs(10000L).build().apply {
+            addListener(object : androidx.media3.common.Player.Listener {
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) { failed = true }
+            })
             setMediaItem(MediaItem.fromUri(Uri.parse(uriStr)))
             prepare()
             if (savedPosMs > 2_000L) seekTo(savedPosMs)
@@ -179,10 +206,53 @@ class MediaPlayerActivity : ComponentActivity() {
                                 })
                             }
                         },
-                        update={it.resizeMode=modes[mode]},
+                        update={it.resizeMode=modes[mode]; it.useController = !pip},
                         modifier = Modifier.fillMaxSize(),
                     )
-                    if(controls) Column(Modifier.fillMaxWidth().background(Color.Black.copy(alpha=.66f)).padding(horizontal=8.dp)){
+                    if (!failed && !pip) {
+                        var indicator by remember { mutableStateOf("") }
+                        for (brightness in listOf(true, false)) {
+                            Box(Modifier.align(if (brightness) AbsoluteAlignment.CenterLeft else AbsoluteAlignment.CenterRight)
+                                .fillMaxHeight(.46f).fillMaxWidth(.2f).pointerInput(brightness) {
+                                    val audio = getSystemService(android.media.AudioManager::class.java) ?: return@pointerInput
+                                    val stream = android.media.AudioManager.STREAM_MUSIC
+                                    val max = audio.getStreamMaxVolume(stream).coerceAtLeast(1)
+                                    var level = 0f
+                                    detectVerticalDragGestures(
+                                        onDragStart = {
+                                            level = if (brightness) window.attributes.screenBrightness.takeIf { it >= 0f }
+                                                ?: (android.provider.Settings.System.getInt(contentResolver,
+                                                    android.provider.Settings.System.SCREEN_BRIGHTNESS, 128) / 255f)
+                                            else audio.getStreamVolume(stream).toFloat() / max
+                                        },
+                                        onDragEnd = { indicator = "" }, onDragCancel = { indicator = "" }
+                                    ) { change, dy ->
+                                        change.consume()
+                                        level = (level - dy / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        if (brightness) window.attributes = window.attributes.apply { screenBrightness = level.coerceAtLeast(.03f) }
+                                        else runCatching { audio.setStreamVolume(stream, (level * max + .5f).toInt(), 0) }
+                                        val name = if (brightness) (if (ar) "السطوع" else "Brightness") else (if (ar) "الصوت" else "Volume")
+                                        indicator = "$name  ${(level * 100).toInt()}%"
+                                    }
+                                })
+                        }
+                        if (indicator.isNotBlank()) Text(indicator, color = Color.White,
+                            modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha=.7f)).padding(12.dp))
+                    }
+                    if (failed && !pip) Column(Modifier.align(Alignment.Center).background(Color.Black).padding(16.dp)) {
+                        Text(when {
+                            preview && ar -> "قد تكون أجزاء الفيديو أو الفهرس غير جاهزة. انتظر التحميل أو الدمج ثم أعد المحاولة."
+                            preview -> "Video data or index may be missing. Retry after downloading or merging."
+                            ar -> "تعذّر تشغيل الملف"
+                            else -> "Unable to play this file"
+                        }, color = Color.White)
+                        androidx.compose.material3.TextButton(onClick = {
+                            failed = false
+                            exo.prepare()
+                            exo.play()
+                        }) { Text(if (ar) "إعادة المحاولة" else "Retry") }
+                    }
+                    if((controls || failed) && !pip) Column(Modifier.fillMaxWidth().background(Color.Black.copy(alpha=.66f)).padding(horizontal=8.dp)){
                         Row(verticalAlignment=Alignment.CenterVertically){
                             androidx.compose.material3.TextButton(onClick={finish()}) {
                                 Text(if(ar)"رجوع" else "Back",color=Color.White)
@@ -195,6 +265,11 @@ class MediaPlayerActivity : ComponentActivity() {
                             @Composable fun action(label:String,click:()->Unit){
                                 GlassButton(source=null,onClick=click,tint=Color.White.copy(alpha=.14f),contentColor=Color.White){
                                     Text(label,maxLines=1,style=MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            if (packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+                                action(if (ar) "نافذة عائمة" else "Picture in picture") {
+                                    runCatching { enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().build()) }
                                 }
                             }
                             action(if(ar)"تدوير" else "Rotate"){
@@ -214,6 +289,7 @@ class MediaPlayerActivity : ComponentActivity() {
                                 if(runCatching{startActivity(external)}.isSuccess)exo.pause()
                             }
                         }
+                        if (liveRanges != null) RangeStrip(liveRanges, ar)
                     }
                 }
             }
@@ -244,5 +320,32 @@ class MediaPlayerActivity : ComponentActivity() {
         savePlaybackPosition()
         player?.release()
         player = null
+    }
+}
+
+@Composable
+private fun RangeStrip(ranges: com.abdallahaler.admglass.engine.OkHttpDirectEngine.PreviewRanges, ar: Boolean) {
+    var coverage by remember(ranges) { mutableStateOf(ranges.coverage()) }
+    LaunchedEffect(ranges) {
+        while (ranges.active) {
+            coverage = ranges.coverage()
+            kotlinx.coroutines.delay(500)
+        }
+        coverage = ranges.coverage()
+    }
+    val total = coverage.total.takeIf { it > 0 } ?: return
+    val percent = (coverage.written.sumOf { it.last - it.first + 1 } * 100.0 / total).toInt()
+    val label = if (ar) "بيانات الفيديو المحمّلة" else "Video bytes downloaded"
+    val waiting = if (coverage.waiting && ranges.active)
+        (if (ar) " · بانتظار الجزء المطلوب" else " · Waiting for requested range") else ""
+    Text("$label  $percent%$waiting", style = MaterialTheme.typography.labelSmall, color = Color.White)
+    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(5.dp)) {
+        drawRect(Color.White.copy(alpha = .22f))
+        for (span in coverage.written) {
+            val start = size.width * span.first / total
+            val end = size.width * (span.last + 1) / total
+            drawRect(Color(0xFF8AEADC), androidx.compose.ui.geometry.Offset(start, 0f),
+                androidx.compose.ui.geometry.Size(end - start, size.height))
+        }
     }
 }

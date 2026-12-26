@@ -55,3 +55,6 @@ internal object JournalCodec {
         return arr.toString()
     }
 }
+
+internal fun List<BrowserHistoryItem>.continueWatching(privateTab: Boolean): BrowserHistoryItem? =
+    if (privateTab) null else firstOrNull { it.duration >= 30 && it.seconds in 5 until (it.duration - 3) }

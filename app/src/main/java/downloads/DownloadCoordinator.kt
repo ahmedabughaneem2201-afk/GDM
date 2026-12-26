@@ -83,6 +83,8 @@ class DownloadCoordinator(
         com.abdallahaler.admglass.engine.ZajilEngine.isolated().apply { setListener { events.trySend(it) } }
     }
     private val controls=context.getSharedPreferences("transfer-policy",Context.MODE_PRIVATE)
+    fun watchMode() = controls.getBoolean("watch34", true)
+    fun setWatchMode(enabled: Boolean) { controls.edit().putBoolean("watch34", enabled).apply() }
     fun cap(id:Long)=controls.getInt("cap:$id",0)
     fun priority(id:Long)=controls.getInt("priority:$id",0)
     fun configure(id:Long,limit:Int,priority:Int){
@@ -137,7 +139,8 @@ class DownloadCoordinator(
 
     private fun isOkHttpTask(task: Task): Boolean =
         task.stateFile?.endsWith(OkHttpDirectEngine.STATE_SUFFIX) == true ||
-            (task.stateFile.isNullOrBlank() && prefs.directTransport == "OKHTTP")
+            (task.stateFile.isNullOrBlank() && (prefs.directTransport == "OKHTTP" ||
+                (prefs.directTransport == "AUTO" && watchMode() && task.videoFile())))
 
     private val dispatchLock = Mutex()
     @Volatile private var initialized = false
@@ -1088,6 +1091,11 @@ class DownloadCoordinator(
             for (task in queued) dao.moveWith(task.id, State.QUEUED, task.revision, State.PAUSED, "Foreground service unavailable")
             return
         }
+        fun directHost(task: Task): String? = if (task.formatSelector != null) null else
+            runCatching { java.net.URI(task.url).host?.lowercase() }.getOrNull()
+        val hostCounts = if (mode == TransferMode.SMART) {
+            (running + queued).mapNotNull(::directHost).groupingBy { it }.eachCount()
+        } else emptyMap()
         for (task in queued) {
             val connection = network.state.value
             if (!NetworkPolicy.mayRun(connection, prefs.wifiOnly)) {
@@ -1102,6 +1110,7 @@ class DownloadCoordinator(
                 retries = task.retries,
                 fileSizeBytes = task.total,
                 rangeVerified = task.resumeSupported != 0,
+                hostTransfers = hostCounts[directHost(task)] ?: 1,
             )
             val nextAttempt = task.attempt + 1
             if (dao.begin(task.id, task.revision, nextAttempt) != 1) continue
@@ -1127,12 +1136,11 @@ class DownloadCoordinator(
                 launchMediaTask(task, nextAttempt, dir)
             } else {
                 val run = RunId.of(task.id, nextAttempt)
-                val tune = Tune(name = task.name, connections = conns)
+                val tune = Tune(name = task.name, connections = conns,
+                    directLimitBps = cap(task.id).takeIf { it > 0 }?.let { it * 1024L })
                 meters[task.id] = SpeedMeter()
                 val sf = task.stateFile
                 if (useOkHttp) {
-                    val limitBps = ceiling(prefs.limitKib, cap(task.id)).takeIf { it > 0 }?.let { it * 1024L }
-                    okHttpEngine.setSpeedLimit(limitBps)
                     if (sf != null && File(sf).exists()) {
                         okHttpEngine.resume(run, sf, tune)
                     } else {
@@ -1755,12 +1763,18 @@ class DownloadCoordinator(
         val partialFile = if (stateFile?.name?.endsWith(".zajil-state") == true)
             File(stateFile.path.removeSuffix(".zajil-state") + ".zajil-part")
         else task.file?.takeIf { it.isNotBlank() }?.let(::File)
+        // The database can lack HTTP validators after a failed attempt. Consult only
+        // the checkpoint tied to this file and never sample its unwritten sparse tail.
+        val identity = if (stateFile?.path?.endsWith(OkHttpDirectEngine.STATE_SUFFIX) == true && partialFile != null)
+            okHttpEngine.resumeIdentity(stateFile, partialFile) else null
+        val candidate = UrlResolver.resolve(rawUrl.trim())
         val check = recoveryManager.verifyReplacementLink(
-            newUrl = rawUrl.trim(),
-            expectedTotalBytes = task.total,
-            expectedEtag = task.tag,
-            expectedLastModified = task.modified,
+            newUrl = candidate?.resolvedUrl ?: rawUrl.trim(),
+            expectedTotalBytes = task.total?.takeIf { it > 0 } ?: identity?.total,
+            expectedEtag = task.tag?.takeIf { it.isNotBlank() } ?: identity?.tag,
+            expectedLastModified = task.modified ?: identity?.modified,
             partialFile = partialFile,
+            writtenPrefix = identity?.prefix,
         )
         val canProceed = check.verdict == com.abdallahaler.admglass.engine.batch.RecoveryVerdict.VERIFIED_SAFE_TO_RESUME ||
             (forceRestartIfIncompatible && check.verdict != com.abdallahaler.admglass.engine.batch.RecoveryVerdict.LINK_INVALID_OR_UNAVAILABLE)
@@ -1771,7 +1785,9 @@ class DownloadCoordinator(
             reasonEn = "Replacement failed. Pause the task and verify the resume files and URL."
         )
         if (canProceed) {
-            val route = UrlResolver.resolve(rawUrl.trim()) ?: return@withContext rejected()
+            val route = candidate ?: return@withContext rejected()
+            if (identity != null && check.verdict == com.abdallahaler.admglass.engine.batch.RecoveryVerdict.VERIFIED_SAFE_TO_RESUME &&
+                (identity.tag != check.inspection.etag || identity.total != check.inspection.sizeBytes)) return@withContext rejected()
             val restart = check.verdict != com.abdallahaler.admglass.engine.batch.RecoveryVerdict.VERIFIED_SAFE_TO_RESUME
             if (task.state !in setOf(State.PAUSED, State.FAILED)) return@withContext rejected()
             if (!restart && task.bytes > 0 && (stateFile?.isFile != true || partialFile?.isFile != true))

@@ -36,11 +36,70 @@ class OkHttpDirectEngine(
 ) : DownloadEngine {
 
     companion object {
+        private val liveFiles = ConcurrentHashMap<String, PreviewRanges>()
+        fun previewRanges(path: String) = liveFiles[path]
+
+        fun pausedPreview(file: File): PreviewRanges? = runCatching {
+            val state = File(file.path + STATE_SUFFIX)
+            require(state.isFile && state.length() in 1..262144)
+            val cp = Checkpoint.fromFile(state)
+            require(cp.filePath == file.path && cp.rangeVerified && cp.totalBytes == file.length())
+            PreviewRanges(cp.segments).apply { active = false }
+        }.getOrNull()
+
         const val STATE_SUFFIX = ".adm-http-state"
         private const val BUFFER_BYTES = 64 * 1024
         private const val MIN_PARALLEL_BYTES = 2L * 1024L * 1024L
         private const val FLUSH_INTERVAL_MS = 250L
-        private const val DEFAULT_UA = "ADM-Glass/0.27 (Linux; Android)"
+        private const val DEFAULT_UA = "ADM-Glass/0.35 (Linux; Android)"
+    }
+
+    /** Byte counts advance only after the worker writes to disk. A player can promote
+     * queued work, but never starts another request or observes unwritten sparse bytes. */
+    class PreviewRanges internal constructor(private val parts: List<Seg>) {
+        @Volatile var finished = false
+            internal set
+        @Volatile var active = true
+            internal set
+        @Volatile internal var wanted = -1L
+        fun available(offset: Long): Long {
+            val part = synchronized(parts) { parts.firstOrNull { offset >= it.start && offset < it.endExclusive } } ?: return -1
+            val n = (part.start + part.done - offset).coerceAtLeast(0)
+            if (n == 0L) wanted = offset
+            return n
+        }
+
+        data class Coverage(val total: Long, val written: List<LongRange>, val waiting: Boolean)
+
+        fun coverage(): Coverage = synchronized(parts) {
+            val position = wanted
+            Coverage(parts.maxOfOrNull { it.endExclusive } ?: 0L,
+                parts.filter { it.done > 0 }.map { it.start until (it.start + it.done) },
+                parts.any { position >= it.start + it.done && position < it.endExclusive })
+        }
+
+        // Called under the checkpoint lock with a strong validator. A writer already
+        // in flight clamps its next write to the shortened end under the same list lock.
+        internal fun splitForSeek(segments: MutableList<Seg>): Seg? = synchronized(segments) {
+            val position = wanted
+            if (segments !== parts || segments.size >= 32 || position < 0) return null
+            val part = segments.firstOrNull {
+                position >= it.start + it.done && position < it.endExclusive
+            } ?: return null
+            val start = position - position % 65536L
+            if (start - (part.start + part.done) < 512 * 1024) return null
+            val tail = Seg(start, part.endExclusive, 0)
+            part.endExclusive = start
+            segments.add(tail)
+            tail
+        }
+
+        @Synchronized internal fun claim(queue: MutableList<Seg>): Seg? {
+            if (queue.isEmpty()) return null
+            val position = wanted
+            val idx = queue.indexOfFirst { position >= it.start && position < it.endExclusive }
+            return queue.removeAt(idx.coerceAtLeast(0))
+        }
     }
 
     internal data class Seg(val start: Long, @Volatile var endExclusive: Long, @Volatile var done: Long)
@@ -93,7 +152,7 @@ class OkHttpDirectEngine(
         val rangeVerified: Boolean,
         val segments: MutableList<Seg>,
     ) {
-        fun totalDone(): Long = segments.sumOf { it.done }
+        fun totalDone(): Long = synchronized(segments) { segments.sumOf { it.done } }
 
         fun toJson(): String {
             val sb = StringBuilder()
@@ -144,6 +203,7 @@ class OkHttpDirectEngine(
                     if (eq > 0) map[line.substring(0, eq)] = unescape(line.substring(eq + 1))
                 }
                 val count = map["segCount"]?.toIntOrNull() ?: 0
+                require(count in 1..32) { "Invalid checkpoint range count" }
                 val segs = ArrayList<Seg>(count)
                 for (i in 0 until count) {
                     val parts = map["seg.$i"]?.split(':') ?: continue
@@ -151,6 +211,14 @@ class OkHttpDirectEngine(
                         segs += Seg(parts[0].toLong(), parts[1].toLong(), parts[2].toLong())
                     }
                 }
+                segs.sortBy { it.start }
+                require(segs.size == count && segs.first().start == 0L &&
+                    segs.zipWithNext().all { (a, b) -> a.endExclusive == b.start } &&
+                    segs.all { it.start >= 0 && it.done >= 0 &&
+                        ((it.endExclusive == -1L && count == 1) ||
+                            (it.endExclusive >= it.start && it.done <= it.endExclusive - it.start)) } &&
+                    segs.last().endExclusive == (map["total"]?.toLongOrNull() ?: -1L)
+                ) { "Invalid checkpoint ranges" }
                 return Checkpoint(
                     url = map["url"] ?: error("Missing url in checkpoint"),
                     filePath = map["file"] ?: error("Missing file in checkpoint"),
@@ -180,8 +248,7 @@ class OkHttpDirectEngine(
     private val supervisor = Executors.newCachedThreadPool { r ->
         Thread(r, "adm-okhttp-run").apply { isDaemon = true }
     }
-    private val rateLock = Any()
-    private var nextRateSlotNs = 0L
+    private val globalGate = RateGate()
 
     override fun setListener(listener: (EngineEvent) -> Unit) { sink = listener }
 
@@ -196,6 +263,16 @@ class OkHttpDirectEngine(
         active.paused.set(true)
         active.calls.forEach { runCatching { it.cancel() } }
     }
+
+    data class ResumeIdentity(val total: Long, val tag: String, val modified: String?, val prefix: Long)
+
+    fun resumeIdentity(state: File, partial: File): ResumeIdentity? = runCatching {
+        val cp = Checkpoint.fromFile(state)
+        val total = cp.totalBytes ?: return null
+        if (!cp.rangeVerified || !isStrongEtag(cp.etag) || cp.filePath != partial.absolutePath ||
+            !partial.isFile || total != partial.length()) return null
+        ResumeIdentity(total, requireNotNull(cp.etag), cp.lastModified, cp.segments.first().done)
+    }.getOrNull()
 
     override fun refreshLink(stateFile: String, url: String) {
         val sf = File(stateFile)
@@ -370,7 +447,17 @@ class OkHttpDirectEngine(
         val stateFile = File(dir, "${cap.filename}$STATE_SUFFIX")
         val wantedConns = (tune.connections ?: 2).coerceIn(1, 8)
         val segs = if (cap.rangeVerified && cap.totalBytes != null && cap.totalBytes >= MIN_PARALLEL_BYTES && wantedConns > 1) {
-            partition(cap.totalBytes, wantedConns)
+            // Extra work units let fast workers take another range. Only fan out
+            // beyond the initial set when a strong version validator is available.
+            val count = if (isStrongEtag(cap.etag)) {
+                (cap.totalBytes / (2L * 1024 * 1024)).coerceIn(wantedConns.toLong(), wantedConns * 4L).toInt()
+            } else wantedConns
+            val video = cap.filename.substringAfterLast('.').lowercase() in setOf("mkv","mp4","webm","mov","m4v")
+            // A small tail fetch makes end-of-file MP4 indexes available early.
+            if (video && isStrongEtag(cap.etag) && cap.totalBytes >= 8L * 1024 * 1024) {
+                val tail = cap.totalBytes - 2L * 1024 * 1024
+                partition(tail, count.coerceAtMost(31)).apply { add(Seg(tail, cap.totalBytes, 0L)) }
+            } else partition(cap.totalBytes, count)
         } else {
             mutableListOf(Seg(0L, cap.totalBytes ?: -1L, 0L))
         }
@@ -437,7 +524,7 @@ class OkHttpDirectEngine(
     }
 
     private fun partition(total: Long, count: Int): MutableList<Seg> {
-        val parts = count.coerceIn(1, 8)
+        val parts = count.coerceIn(1, 32)
         val chunk = total / parts
         val out = ArrayList<Seg>(parts)
         var pos = 0L
@@ -457,6 +544,7 @@ class OkHttpDirectEngine(
             return
         }
 
+        val taskGate = RateGate()
         val lastFlushNs = AtomicLong(System.nanoTime())
         val firstFailure = java.util.concurrent.atomic.AtomicReference<Pair<Failure, String>?>(null)
 
@@ -470,6 +558,11 @@ class OkHttpDirectEngine(
                 }
             }
         }
+
+        val ranges = PreviewRanges(cp.segments)
+        val queue = pending.toMutableList()
+        val seekable = cp.rangeVerified && isStrongEtag(cp.etag)
+        val servedOffset = AtomicLong(-1L)
 
         fun runSingle(seg: Seg) {
             if (active.paused.get() || active.failed.get()) return
@@ -485,6 +578,7 @@ class OkHttpDirectEngine(
                 .apply { tune.referrer?.takeIf { it.isNotBlank() }?.let { header("Referer", it) } }
             if (useRange) {
                 reqBuilder.header("Range", "bytes=$from-${plannedEnd - 1}")
+                cp.etag?.takeIf { isStrongEtag(it) }?.let { reqBuilder.header("If-Range", it) }
             }
             val call = client.newCall(reqBuilder.build())
             active.calls.add(call)
@@ -526,12 +620,35 @@ class OkHttpDirectEngine(
                                 val n = stream.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
                                 if (n < 0) break
                                 if (n == 0) continue
-                                throttle(n)
-                                val toWrite = minOf(n.toLong(), (seg.endExclusive - (seg.start + seg.done)).coerceAtLeast(0L)).toInt()
-                                if (toWrite <= 0) break
-                                raf.write(buf, 0, toWrite)
-                                seg.done += toWrite
+                                if (!taskGate.await(active, n) { tune.directLimitBps } ||
+                                    !globalGate.await(active, n) { speedLimitBps }) break
+                                synchronized(cp.segments) {
+                                    val count = minOf(n.toLong(), seg.endExclusive - seg.start - seg.done).toInt()
+                                    if (count > 0) {
+                                        raf.write(buf, 0, count)
+                                        seg.done += count
+                                    }
+                                }
                                 reportProgress(false)
+                                // Yield an occupied connection on a distant seek. Return from
+                                // use closes the old response before this worker claims again.
+                                if (seekable && ranges.wanted >= 0 && ranges.wanted != servedOffset.get()) {
+                                    synchronized(cp) {
+                                        val wanted = ranges.wanted
+                                        if (wanted != servedOffset.get()) {
+                                            servedOffset.set(wanted)
+                                            val split = ranges.splitForSeek(cp.segments)
+                                            if (split != null) {
+                                                queue.add(0, split)
+                                                saveCheckpoint(cp)
+                                            }
+                                            if (queue.any { wanted >= it.start + it.done && wanted < it.endExclusive }) {
+                                                if (seg.start + seg.done < seg.endExclusive) queue.add(seg)
+                                                return
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         if (!active.paused.get() && !active.failed.get() && seg.start + seg.done < seg.endExclusive) {
@@ -539,12 +656,13 @@ class OkHttpDirectEngine(
                         }
                     } else {
                         seg.done = 0L
-                        target.outputStream().buffered(BUFFER_BYTES).use { out ->
+                        target.outputStream().use { out ->
                             while (!active.paused.get() && !active.failed.get()) {
                                 val n = stream.read(buf)
                                 if (n < 0) break
                                 if (n == 0) continue
-                                throttle(n)
+                                if (!taskGate.await(active, n) { tune.directLimitBps } ||
+                                    !globalGate.await(active, n) { speedLimitBps }) break
                                 out.write(buf, 0, n)
                                 seg.done += n
                                 reportProgress(false)
@@ -567,32 +685,44 @@ class OkHttpDirectEngine(
             }
         }
 
-        val workerCount = if (!cp.rangeVerified) 1 else maxOf(pending.size, tune.connections ?: 4).coerceIn(1, 8)
-        if (workerCount <= 1 && pending.size == 1) {
-            runSingle(pending.first())
-        } else {
-            val workQueue = ArrayDeque(pending)
-            val pool = Executors.newFixedThreadPool(workerCount)
-            try {
-                val futures = (0 until workerCount).map {
-                    pool.submit {
-                        while (!active.paused.get() && !active.failed.get()) {
-                            val nextSeg: Seg? = synchronized(cp) {
-                                if (workQueue.isNotEmpty()) {
-                                    workQueue.removeFirst()
-                                } else if (cp.rangeVerified) {
-                                    SegmentWorkStealer.trySteal(cp.segments)?.also { saveCheckpoint(cp) }
-                                } else null
+        if (cp.totalBytes != null) liveFiles[target.path] = ranges
+        try {
+            if (pending.size == 1 && !seekable) {
+                runSingle(pending.first())
+            } else {
+                val workers = minOf(pending.size, (tune.connections ?: 2).coerceIn(1, 8))
+                if (queue.size > 2 && queue.last().endExclusive - queue.last().start == 2L * 1024 * 1024 &&
+                    cp.filePath.substringAfterLast('.').lowercase() in setOf("mkv","mp4","webm","mov","m4v")) {
+                    queue.add(1, queue.removeAt(queue.lastIndex))
+                }
+                val pool = Executors.newFixedThreadPool(workers)
+                try {
+                    val futures = List(workers) {
+                        pool.submit {
+                            while (!active.paused.get() && !active.failed.get()) {
+                                val next = synchronized(cp) {
+                                    val seek = if (cp.rangeVerified && isStrongEtag(cp.etag))
+                                        ranges.splitForSeek(cp.segments)?.also { saveCheckpoint(cp) }
+                                    else null
+                                    seek ?: ranges.claim(queue) ?: if (cp.rangeVerified && isStrongEtag(cp.etag)) {
+                                        synchronized(cp.segments) {
+                                            SegmentWorkStealer.trySteal(cp.segments, minChunkBytes = 2L * 1024 * 1024)
+                                        }?.also { saveCheckpoint(cp) }
+                                    } else null
+                                } ?: break
+                                runSingle(next)
                             }
-                            if (nextSeg == null) break
-                            runSingle(nextSeg)
                         }
                     }
+                    futures.forEach { it.get() }
+                } finally {
+                    pool.shutdownNow()
                 }
-                futures.forEach { f -> runCatching { f.get() } }
-            } finally {
-                pool.shutdownNow()
             }
+        } finally {
+            ranges.finished = !active.paused.get() && !active.failed.get() && cp.totalBytes == cp.totalDone() && target.length() == cp.totalBytes
+            ranges.active = false
+            liveFiles.remove(target.path, ranges)
         }
 
         reportProgress(true)
@@ -608,7 +738,7 @@ class OkHttpDirectEngine(
 
     private fun finishClean(active: ActiveRun, cp: Checkpoint, target: File) {
         val bytes = cp.totalBytes ?: cp.totalDone()
-        if (target.length() != bytes) {
+        if (cp.totalDone() != bytes || target.length() != bytes) {
             emit(EngineEvent.Failed(active.run, Failure.SERVER, "Final size mismatch (${target.length()} != $bytes)", cp.statePath))
             return
         }
@@ -616,21 +746,31 @@ class OkHttpDirectEngine(
         emit(EngineEvent.Finished(active.run, target.absolutePath, bytes))
     }
 
-    private fun throttle(bytes: Int) {
-        val limit = speedLimitBps ?: return
-        if (limit <= 0L || bytes <= 0) return
-        val durationNs = (bytes * 1_000_000_000L) / limit
-        val sleepNs: Long
-        synchronized(rateLock) {
-            val now = System.nanoTime()
-            val slot = maxOf(now, nextRateSlotNs)
-            nextRateSlotNs = slot + durationNs
-            sleepNs = slot - now
-        }
-        if (sleepNs > 500_000L) {
-            val ms = sleepNs / 1_000_000L
-            val ns = (sleepNs % 1_000_000L).toInt()
-            runCatching { Thread.sleep(ms, ns) }
+    // Workers share the run gate. All runs also share the global gate. Reserve only
+    // when a chunk can proceed so cancelled transfers cannot leave a queue of reservations.
+    private class RateGate {
+        private var nextNs = 0L
+        private var previous: Long? = null
+
+        fun await(active: ActiveRun, bytes: Int, rate: () -> Long?): Boolean {
+            while (!active.paused.get() && !active.failed.get()) {
+                val waitNs = synchronized(this) {
+                    val limit = rate()
+                    val now = System.nanoTime()
+                    if (limit != previous) {
+                        previous = limit
+                        nextNs = now
+                    }
+                    if (limit == null || limit <= 0) return true
+                    if (nextNs - now <= 0) {
+                        nextNs = now + bytes * 1_000_000_000L / limit
+                        return true
+                    }
+                    nextNs - now
+                }
+                TimeUnit.NANOSECONDS.sleep(minOf(waitNs, 50_000_000L))
+            }
+            return false
         }
     }
 

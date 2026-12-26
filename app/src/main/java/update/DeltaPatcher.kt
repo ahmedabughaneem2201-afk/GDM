@@ -69,6 +69,13 @@ object DeltaPatcher {
     private const val OP_COPY = 1
     private const val OP_INSERT = 2
 
+    internal fun rejection(base: Long, target: Long, current: Long, ar: Boolean): String? = when {
+        target == current -> if (ar) "أنت تستخدم هذا الإصدار بالفعل." else "This version is already installed."
+        target < current -> if (ar) "الإصدار المثبّت أحدث من هذا الملف." else "The installed version is newer."
+        base != current -> if (ar) "هذا الملف يحتاج الإصدار رقم $base. اختر التحديث المناسب أو التطبيق الكامل." else "Requires build $base. Choose a matching patch or the full APK."
+        else -> null
+    }
+
     fun inspectPatchFile(patchFile: File): Result<DeltaManifest> = runCatching {
         require(patchFile.isFile && patchFile.length() > 16) { "Patch file is missing or too small" }
         DataInputStream(BufferedInputStream(FileInputStream(patchFile))).use { dis ->

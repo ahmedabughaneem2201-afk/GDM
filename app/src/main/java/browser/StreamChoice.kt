@@ -27,3 +27,22 @@ internal fun List<MediaCandidate>.groupManifests():List<MediaCandidate>{
         .flatMap { parent -> parent.variants.filter { it.url!=parent.url }.map { parent.sourcePage to it.url } }.toSet()
     return filterNot { it.variants.isEmpty() && it.sourcePage to it.url in children }
 }
+
+internal enum class MediaQuickFilter(val ar: String, val en: String) {
+    READY("جاهز للتنزيل", "Ready"),
+    RESUME("استئناف مؤكّد", "Verified resume"),
+    HD("دقة 720p فأعلى", "720p+"),
+    SUBS("مع ترجمة", "Subtitles");
+
+    fun accepts(item: MediaCandidate): Boolean = when (this) {
+        READY -> item.eligibility == DownloadEligibility.READY
+        RESUME -> item.resumeStatus == ResumeStatus.VERIFIED_206
+        HD -> item.isVideoLike && ((item.heightPx ?: 0) >= 720 ||
+            item.variants.any { !it.isAudioOnly && (it.heightPx ?: 0) >= 720 })
+        SUBS -> item.subtitleTracks.isNotEmpty()
+    }
+}
+
+internal fun List<MediaCandidate>.exportableUrls() = asSequence()
+    .filter { it.eligibility == DownloadEligibility.READY && !it.isDecorativeIcon }
+    .map { it.url }.distinct().toList()

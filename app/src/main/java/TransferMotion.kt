@@ -138,39 +138,55 @@ internal fun VerifiedProgressBar(
 }
 
 @Composable
-internal fun SpeedReadout(rate: Double) {
-    val latest = rate.takeIf { it.isFinite() && it > 0 } ?: 0.0
-    val enabled = allowLiveMotion()
-    val samples = remember { mutableStateOf(emptyList<Double>()) }
-    LaunchedEffect(latest, enabled) {
-        samples.value = if (enabled) appendSample(samples.value, latest) else emptyList()
-    }
+internal fun SpeedReadout(rate: Double, running: Boolean, ar: Boolean) {
+    val latest by rememberUpdatedState(rate.takeIf { it.isFinite() && it > 0 } ?: 0.0)
     val color = MaterialTheme.colorScheme.primary
-    val style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum")
-    Text(
-        Formatters.speed(latest),
-        style = style,
-        fontWeight = FontWeight.Bold,
-        color = color,
-        modifier = Modifier.semantics { contentDescription = Formatters.speed(latest) },
-    )
-    if (enabled && latest > 0) {
-        val peak = samples.value.maxOrNull()?.toFloat() ?: latest.toFloat()
-        val ceiling by animateFloatAsState(peak, spring(1f, 300f), label = "Graph scale")
-        Canvas(Modifier.fillMaxWidth().padding(top = 6.dp).height(20.dp)) {
-            val data = samples.value
-            val line = Path()
-            val step = size.width / 23f
-            data.forEachIndexed { index, sample ->
-                val x = size.width - (data.lastIndex - index) * step
-                val y = size.height * (1f - sample.toFloat() / maxOf(peak, ceiling, 1f))
-                if (index == 0) line.moveTo(x, y) else line.lineTo(x, y)
-                if (index == data.lastIndex) drawCircle(color, 2.dp.toPx(), Offset(x, y))
-            }
-            drawPath(line, color, style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round))
+    Text(Formatters.speed(latest), style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+        fontWeight = FontWeight.Bold, color = color)
+    if (!running) return
+    var data by remember { mutableStateOf(emptyList<Double>()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            data = (data.takeLast(29) + latest)
+            kotlinx.coroutines.delay(1000)
         }
     }
+    if (data.isEmpty()) return
+    val peak = data.maxOrNull() ?: 0.0
+    val avg = data.average()
+    val summary = if (ar) "المتوسط ${Formatters.speed(avg)} · الذروة ${Formatters.speed(peak)}"
+        else "Average ${Formatters.speed(avg)} · Peak ${Formatters.speed(peak)}"
+    if (allowLiveMotion()) {
+        val fill = androidx.compose.ui.graphics.Brush.verticalGradient(
+            listOf(color.copy(alpha = .32f), color.copy(alpha = .015f)))
+        Canvas(Modifier.fillMaxWidth().padding(vertical = 8.dp).height(56.dp)) {
+            val scale = peak.coerceAtLeast(1.0)
+            val pad = 4.dp.toPx()
+            fun y(value: Double) = pad + (size.height - pad * 2) * (1f - (value / scale).toFloat())
+            val right = size.width - pad
+            val step = (right - pad) / 29f
+            val start = right - data.lastIndex * step
+            val line = Path()
+            val baseline = y(avg)
+            drawLine(color.copy(alpha = .35f), Offset(0f, baseline), Offset(size.width, baseline), 1.dp.toPx())
+            data.forEachIndexed { i, sample ->
+                val x = start + step * i
+                if (i == 0) line.moveTo(x, y(sample)) else line.lineTo(x, y(sample))
+            }
+            drawPath(line, color, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
+            line.lineTo(right, size.height)
+            line.lineTo(start, size.height)
+            line.close()
+            drawPath(line, fill)
+            drawCircle(color, 3.dp.toPx(), Offset(right, y(data.last())))
+        }
+    }
+    Text(summary, style = MaterialTheme.typography.labelMedium)
+    Text(if (ar) "آخر ${data.size} ث" else "Last ${data.size} s",
+        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
 }
+
+
 
 /** Pure-JVM smart clipboard URL detector (ADM-030-C31, non-intrusive single-URL check). */
 internal object ClipboardUrlDetector {

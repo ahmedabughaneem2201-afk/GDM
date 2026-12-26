@@ -28,6 +28,7 @@ data class Tune(
     val connections: Int? = null,
     val userAgent: String? = null,
     val referrer: String? = null,
+    val directLimitBps: Long? = null,
 )
 
 data class LinkInfo(

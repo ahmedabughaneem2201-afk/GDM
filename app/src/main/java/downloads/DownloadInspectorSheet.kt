@@ -356,6 +356,7 @@ fun DownloadInspectorSheet(
                             )
                         }
                     }
+                    if (currentTask.state == State.DOWNLOADING) TransferHistory(taskId, live?.bytesPerSecond?.toLong() ?: 0L, ar)
                     if (segments.isNotEmpty() && (currentTask.total ?: 0L) > 0L) {
                         Spacer(Modifier.height(2.dp))
                         com.abdallahaler.admglass.SegmentProgressMap(segments = segments, totalBytes = currentTask.total)
@@ -396,26 +397,7 @@ fun DownloadInspectorSheet(
                 ) {
                     Text(if (ar) "مشاركة الرابط" else "Share URL", maxLines = 1)
                 }
-                if(currentTask.state in setOf(State.DOWNLOADING, State.PAUSED, State.WAITING_NETWORK) &&
-                    (MediaPlayerActivity.isPlayableMedia(currentTask.name) || currentTask.formatSelector!=null || currentTask.mimeType?.startsWith("video/")==true)){
-                    var checking by remember(currentTask.id){ mutableStateOf(false) }
-                    GlassButton(source=layer, onClick={
-                        if(!checking) scope.launch {
-                            checking=true
-                            try {
-                                val snapshot=currentTask
-                                val view=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){PartialVideo.prepare(context,snapshot)}
-                                if(view==null) android.widget.Toast.makeText(context,if(ar)"بداية الفيديو غير جاهزة. انتظر أو أعد المحاولة بعد الدمج" else "No readable video yet. Retry later or after merging.",1).show()
-                                else {
-                                    android.widget.Toast.makeText(context,if(ar)"معاينة جزئية. قد تتوقف عند جزء ناقص أو تعمل دون صوت قبل الدمج" else "Incomplete video. Gaps may stop playback. Audio may require merging.",1).show()
-                                    context.startActivity(Intent.createChooser(view,if(ar)"فتح بواسطة" else "Open with"))
-                                }
-                            } catch(e:kotlinx.coroutines.CancellationException){throw e}
-                            catch(_:Exception){android.widget.Toast.makeText(context,if(ar)"تعذّر فتح المعاينة الآن" else "Cannot open preview yet",1).show()}
-                            finally {checking=false}
-                        }
-                    }) { Text(if(checking)"…" else if(ar)"▶ فتح بواسطة أثناء التنزيل" else "▶ Open with while downloading") }
-                }
+                if (currentTask.previewCandidate()) PlayerAction(currentTask,ar,true)
                 if (policy.canPause) {
                     GlassButton(source = layer, onClick = { coord.pause(currentTask.id) }) {
                         GlassIcon(AdmIcon.Pause, size = 16.dp)
@@ -1038,4 +1020,30 @@ private fun formatTimestamp(ms: Long): String {
     return runCatching {
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(ms))
     }.getOrDefault("$ms")
+}
+
+@Composable
+private fun TransferHistory(id: Long, rate: Long, ar: Boolean) {
+    val current by rememberUpdatedState(rate)
+    var values by remember(id) { mutableStateOf(emptyList<Long>()) }
+    LaunchedEffect(id) {
+        while (true) {
+            values = values.takeLast(59) + current.coerceAtLeast(0)
+            kotlinx.coroutines.delay(1000)
+        }
+    }
+    val peak = values.maxOrNull() ?: 0L
+    val color = MaterialTheme.colorScheme.primary
+    Text((if (ar) "آخر دقيقة · أعلى سرعة " else "Last minute · Peak ") + Formatters.speed(peak.toDouble()),
+        style = MaterialTheme.typography.labelSmall, color = color)
+    androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(44.dp)
+        .clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = .07f))) {
+        val step = size.width / 60f
+        values.forEachIndexed { index, value ->
+            val height = size.height * value / peak.coerceAtLeast(1)
+            val x = (60 - values.size + index + .5f) * step
+            drawLine(color, androidx.compose.ui.geometry.Offset(x, size.height),
+                androidx.compose.ui.geometry.Offset(x, size.height - height), step * .72f)
+        }
+    }
 }

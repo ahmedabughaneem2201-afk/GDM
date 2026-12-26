@@ -1,9 +1,9 @@
 <resources>
-    <color name="launch_obsidian">#0A1538</color>
+    <color name="launch_obsidian">#100F27</color>
     <style name="AdmBase" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@drawable/launch_plate</item>
-        <item name="android:statusBarColor">#0A1538</item>
-        <item name="android:navigationBarColor">#0A1538</item>
+        <item name="android:statusBarColor">#100F27</item>
+        <item name="android:navigationBarColor">#100F27</item>
     </style>
     <style name="AdmLaunch" parent="AdmBase"/>
 </resources>

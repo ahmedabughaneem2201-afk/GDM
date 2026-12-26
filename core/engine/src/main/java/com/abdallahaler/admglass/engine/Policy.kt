@@ -116,10 +116,19 @@ object NetworkPolicy {
         retries: Int = 0,
         fileSizeBytes: Long? = null,
         rangeVerified: Boolean = true,
+        hostTransfers: Int = 1,
     ): Int {
         if (!rangeVerified) return 1
         if (fileSizeBytes != null && fileSizeBytes in 1 until MIN_PARALLEL_BYTES) return 1
-        val wanted = base.coerceIn(1, 8)
+        val requested = base.coerceIn(1, 8)
+        // Avoid starting eight tiny ranges or multiplying a server's connection
+        // load by the whole queue. Existing live transfers are never interrupted.
+        val wanted = if (mode == TransferMode.SMART) {
+            val sizeLimit = fileSizeBytes?.takeIf { it > 0L }
+                ?.let { (it / MIN_PARALLEL_BYTES).coerceIn(1L, 8L).toInt() } ?: 8
+            val hostLimit = (requested / hostTransfers.coerceAtLeast(1)).coerceAtLeast(1)
+            min(sizeLimit, hostLimit)
+        } else requested
         return when (mode) {
             TransferMode.MANUAL -> base.coerceIn(1, 16)
             TransferMode.ULTRA -> when {
