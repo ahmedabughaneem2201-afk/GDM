@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "packageName": "com.abdallahaler.admglass",
+  "channel": "alpha",
+  "versionName": "0.37.0-alpha",
+  "versionCode": 38,
+  "buildId": "ADM-037-C38",
+  "publishedAt": "2026-12-26T11:19:36Z",
+  "minSdk": 26,
+  "signingCertSha256": "195f453e465d87aebfd2978f622a88638041c4bcd1d0d0cd44758c30a2679ff0",
+  "artifacts": [
+    {
+      "fileName": "ADM-Glass-0.37.0-alpha-C38.apk",
+      "sizeBytes": 73920513,
+      "sha256": "1cd3920eb201b650fc6db8a452af812a8ffaebbb0d911fc334e7b74176aa5aed",
+      "abi": "arm64-v8a",
+      "downloadUrl": "https://raw.githubusercontent.com/ahmedabughaneem2201-afk/GDM/7fb4d479e926606e81f65ee29097557311bec320/ADM-Glass-0.37.0-alpha-C38.apk",
+      "signingCertSha256": "195f453e465d87aebfd2978f622a88638041c4bcd1d0d0cd44758c30a2679ff0"
+    }
+  ],
+  "deltaArtifacts": [
+    {
+      "fileName": "ADM-Glass-C33-to-C38.adm8",
+      "sizeBytes": 15148767,
+      "sha256": "169f302dc6737a987089aaf437c3337ed24b7afdce402d32b7302e5dcf0eb13a",
+      "abi": "arm64-v8a",
+      "downloadUrl": "https://raw.githubusercontent.com/ahmedabughaneem2201-afk/GDM/7fb4d479e926606e81f65ee29097557311bec320/ADM-Glass-C33-to-C38.adm8",
+      "baseVersionCode": 33,
+      "baseVersionName": "0.32.0-alpha",
+      "baseApkSha256": "33b42352114af8b194666b913ffb441d059aa494fcda55753a01b67efd6e78dd",
+      "targetVersionCode": 38,
+      "algorithm": "adm8-zip-copy-insert-zlib-v1"
+    },
+    {
+      "fileName": "ADM-Glass-C37-to-C38.adm8",
+      "sizeBytes": 4470858,
+      "sha256": "b5ba4dfac0549a97c6d99d2ca5be39858e2177e8cea047808b1626a0ae1228cb",
+      "abi": "arm64-v8a",
+      "downloadUrl": "https://raw.githubusercontent.com/ahmedabughaneem2201-afk/GDM/7fb4d479e926606e81f65ee29097557311bec320/ADM-Glass-C37-to-C38.adm8",
+      "baseVersionCode": 37,
+      "baseVersionName": "0.36.0-alpha",
+      "baseApkSha256": "8d08f7bc0e1fa664ce60dcc77821d179ce259c2bebe6c971507af50517c8c93b",
+      "targetVersionCode": 38,
+      "algorithm": "adm8-zip-copy-insert-zlib-v1"
+    }
+  ],
+  "releaseNotes": {
+    "ar": "فتح بواسطة للفيديو أثناء التنزيل وانتظار الأجزاء الناقصة مع OkHttp",
+    "en": "Range-aware external playback for direct video downloads"
+  }
+}

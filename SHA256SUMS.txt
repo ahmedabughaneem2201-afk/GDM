@@ -1,0 +1,4 @@
+1cd3920eb201b650fc6db8a452af812a8ffaebbb0d911fc334e7b74176aa5aed  ADM-Glass-0.37.0-alpha-C38.apk
+169f302dc6737a987089aaf437c3337ed24b7afdce402d32b7302e5dcf0eb13a  ADM-Glass-C33-to-C38.adm8
+b5ba4dfac0549a97c6d99d2ca5be39858e2177e8cea047808b1626a0ae1228cb  ADM-Glass-C37-to-C38.adm8
+693388e6ba80bbcbbeab2e46044203f2e580b9c0b778f05478e427fd31b7a235  update-manifest.json
